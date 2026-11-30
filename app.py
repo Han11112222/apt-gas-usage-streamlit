@@ -821,7 +821,18 @@ def render_map_tab():
     chart_title(f"단지별 세대당 사용량 지도 · 최근 {len(recent)}개년 평균({recent[0]}~{recent[-1]})",
                 "점을 클릭하면 아래에 그 단지의 사용량이 표시됩니다 · 색이 진할수록 사용량이 많음 · 주황색 선은 달구벌대로")
 
-    sel_code = selected_map_code()
+    # 이름 목록 + 현재 선택 (지도 클릭 또는 이름 선택, 가장 최근에 바꾼 쪽이 우선)
+    labels = {f"{r.단지} · {r.구} ({r.apartment_code})": r.apartment_code
+              for r in m.sort_values(["구", "단지"]).itertuples()}
+    NONE_PICK = "(지도에서 선택)"
+    click_code = selected_map_code()
+    if click_code != st.session_state.get("_last_click"):
+        st.session_state["_last_click"] = click_code
+        if click_code:
+            st.session_state["map_pick"] = NONE_PICK
+    if st.session_state.get("map_pick") not in labels and st.session_state.get("map_pick") != NONE_PICK:
+        st.session_state["map_pick"] = NONE_PICK
+    sel_code = labels.get(st.session_state.get("map_pick"), click_code)
     if sel_code not in set(m["apartment_code"]):
         sel_code = None
 
@@ -847,17 +858,28 @@ def render_map_tab():
         radius_min_pixels=4, radius_max_pixels=14, pickable=True, auto_highlight=True,
         highlight_color=[25, 25, 25, 90],
     ))
+    view_lat, view_lon, view_zoom = float(m["lat"].mean()), float(m["lon"].mean()), 10.5
     if sel_code:
-        layers.append(pdk.Layer(
-            "ScatterplotLayer", id="picked", data=m[m["apartment_code"] == sel_code][["lat", "lon"]],
-            get_position="[lon, lat]", filled=False, stroked=True, get_line_color=[25, 25, 25, 255],
-            line_width_min_pixels=3, get_radius=70, radius_min_pixels=11, radius_max_pixels=20,
-            pickable=False,
-        ))
+        one = m[m["apartment_code"] == sel_code].iloc[[0]]
+        view_lat, view_lon, view_zoom = float(one["lat"].iloc[0]), float(one["lon"].iloc[0]), 12.5
+        red = [220, 38, 38]
+        layers.append(pdk.Layer(  # 바깥 붉은 후광
+            "ScatterplotLayer", id="picked_halo", data=one[["lat", "lon"]], get_position="[lon, lat]",
+            get_fill_color=red + [70], stroked=False, get_radius=120,
+            radius_min_pixels=18, radius_max_pixels=34, pickable=False))
+        layers.append(pdk.Layer(  # 붉은 점 + 흰 테두리
+            "ScatterplotLayer", id="picked", data=one[["lat", "lon"]], get_position="[lon, lat]",
+            get_fill_color=red + [255], get_line_color=[255, 255, 255, 255], stroked=True,
+            line_width_min_pixels=2, get_radius=90, radius_min_pixels=9, radius_max_pixels=18,
+            pickable=False))
+        layers.append(pdk.Layer(  # 단지명
+            "TextLayer", id="picked_name", data=one.assign(t=one["단지"])[["lat", "lon", "t"]],
+            get_position="[lon, lat]", get_text="t", get_size=15, get_color=[185, 28, 28, 255],
+            get_pixel_offset=[0, -26], font_family="'Malgun Gothic','Noto Sans KR',sans-serif",
+            font_weight=700, outline_width=4, outline_color=[255, 255, 255, 240], billboard=True))
     deck = pdk.Deck(
         layers=layers,
-        initial_view_state=pdk.ViewState(latitude=float(m["lat"].mean()), longitude=float(m["lon"].mean()),
-                                         zoom=10.5, pitch=0),
+        initial_view_state=pdk.ViewState(latitude=view_lat, longitude=view_lon, zoom=view_zoom, pitch=0),
         tooltip={"html": "<b>{단지}</b><br>{구} · 준공 {준공}<br>세대당 {값_txt}",
                  "style": {"backgroundColor": "#191919", "color": "#ffffff", "fontSize": "13px",
                            "padding": "8px 10px", "borderRadius": "6px"}},
@@ -884,9 +906,8 @@ def render_map_tab():
     st.caption(f"좌표가 있고 12개월 데이터가 있는 단지 {len(m):,}개만 표시됩니다.")
 
     # 이름으로 찾기 (지도 클릭 대신)
-    labels = {f"{r.단지} · {r.구} ({r.apartment_code})": r.apartment_code for r in m.sort_values(["구", "단지"]).itertuples()}
-    pick = st.selectbox("또는 이름으로 찾기", ["(지도에서 선택)"] + list(labels.keys()), key="map_pick")
-    code = labels.get(pick, sel_code)
+    st.selectbox("또는 이름으로 찾기 (선택하면 지도에 붉은색으로 표시)", [NONE_PICK] + list(labels.keys()), key="map_pick")
+    code = sel_code
     if code:
         st.divider()
         row = m[m["apartment_code"] == code].iloc[0]
