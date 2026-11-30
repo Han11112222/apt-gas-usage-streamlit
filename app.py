@@ -688,8 +688,10 @@ def _agg_how(vals: pd.Series, w: pd.Series) -> float:
     return float(np.average(vals, weights=w))
 
 
-LINE_COLORS = {"20평형": "#fbc9a0", "30평형": "#f7a977", "40평형": "#dc9467", "50평형 이상": "#bf8264"}
-BAND_COLORS = {"20평형": "#f9a66c", "30평형": "#f47230", "40평형": "#c4501a", "50평형 이상": "#8f3a12"}
+APT_COLOR = "#24476e"   # 이 단지 전체(실측): 짙은 네이비
+LINE_COLORS = {"20평형": "#ecc99a", "30평형": "#e8ad88", "40평형": "#d9967c", "50평형 이상": "#bf8372"}
+LINE_TEXT = {"20평형": "#a97a2f", "30평형": "#b35f2c", "40평형": "#92462a", "50평형 이상": "#6e3322"}
+BAND_COLORS = {"20평형": "#e6b66b", "30평형": "#d9824a", "40평형": "#b4533a", "50평형 이상": "#7f3b2a"}
 
 
 def pyeong_ctx():
@@ -764,7 +766,7 @@ def year_pyeong_chart(code, ctx, cal):
     if df.empty:
         return None
     kinds = ["이 단지 전체"] + [f"{b} 추정" for b in comp_c.index if f"{b} 추정" in set(df["구분"])]
-    colors = [SERIES[0]] + [BAND_COLORS[k[:-3]] for k in kinds[1:]]
+    colors = [APT_COLOR] + [BAND_COLORS[k[:-3]] for k in kinds[1:]]
     years = [f"{y}년" for y in cal]
 
     # ── 가로 점선: 비교 범위(전체 / 같은 구·군)의 평균 ──
@@ -777,7 +779,7 @@ def year_pyeong_chart(code, ctx, cal):
     scope_txt = f"{my_gu} " if scope_gu else "전체 "
     lines = []
     if len(allpool):
-        lines.append((f"{my_gu} 전체 평균" if scope_gu else "전체 단지 평균", _agg_how(allpool["v"], allpool["w"]), "#8a8a8a"))
+        lines.append((f"{my_gu} 전체 평균" if scope_gu else "전체 단지 평균", _agg_how(allpool["v"], allpool["w"]), "#8b8f98", "#4b5160"))
     if pool is not None:
         sp = ctx["single"].join(stat, how="inner").dropna(subset=["v"])
         sp = sp[sp.index != code]
@@ -786,31 +788,49 @@ def year_pyeong_chart(code, ctx, cal):
         for b in comp_c.index:
             pb = sp[sp["band"] == b]
             if len(pb) >= 3:
-                lines.append((f"{scope_txt}{b} 단지 평균", _agg_how(pb["v"], pb["w"]), LINE_COLORS[b]))
-    ldf = pd.DataFrame([{"구분": f"{n} {v:,.0f}", "값": v, "c": c} for n, v, c in lines])
-    ldomain = ldf["구분"].tolist() if len(ldf) else []
-    domain_all = kinds + ldomain
-    range_all = colors + (ldf["c"].tolist() if len(ldf) else [])
+                lines.append((f"{scope_txt}{b} 단지 평균", _agg_how(pb["v"], pb["w"]), LINE_COLORS[b], LINE_TEXT[b]))
+    ldf = pd.DataFrame([{"구분": n, "값": v, "c": c, "tc": t, "라벨": f"{n.replace(' 단지 평균', '').replace(' 전체 평균', '').replace('전체 단지', '전체')} {v:,.0f}"}
+                        for n, v, c, t in lines])
 
+    ymax = max([float(df["값"].max())] + ([float(ldf["값"].max())] if len(ldf) else []))
+    ytop = ymax * 1.14
+    thr = ytop * 0.055
+    if len(ldf):
+        ldf = ldf.sort_values("값", ascending=False).reset_index(drop=True)
+        pos, prev = [], None
+        for v in ldf["값"]:
+            pos.append("below" if prev is not None and prev - v < thr else "above")
+            prev = v
+        ldf["pos"] = pos
+
+    ysc = alt.Scale(domain=[0, ytop], nice=False)
     base = alt.Chart(df)
-    bars = base.mark_bar(size=26, cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
-        x=alt.X("연도:N", sort=years, title=None, axis=alt.Axis(grid=False, ticks=False, labelAngle=0)),
+    bars = base.mark_bar(size=28, cornerRadiusTopLeft=6, cornerRadiusTopRight=6).encode(
+        x=alt.X("연도:N", sort=years, title=None, axis=alt.Axis(grid=False, ticks=False, labelAngle=0, labelFontSize=13)),
         xOffset=alt.XOffset("구분:N", sort=kinds),
-        y=alt.Y("값:Q", title=unit_label, axis=alt.Axis(format=",.0f")),
-        color=alt.Color("구분:N", scale=alt.Scale(domain=domain_all, range=range_all), legend=alt.Legend(orient="top")),
+        y=alt.Y("값:Q", title=unit_label, scale=ysc, axis=alt.Axis(format=",.0f", tickCount=8)),
+        color=alt.Color("구분:N", scale=alt.Scale(domain=kinds, range=colors), legend=alt.Legend(orient="top")),
         tooltip=[alt.Tooltip("연도:N"), alt.Tooltip("구분:N"), alt.Tooltip("값:Q", title=unit_label, format=",.1f"),
                  alt.Tooltip("설명:N")],
     )
-    txt = base.mark_text(baseline="bottom", dy=-5, color=INK, font=FONT, fontSize=11).encode(
-        x=alt.X("연도:N", sort=years), xOffset=alt.XOffset("구분:N", sort=kinds), y="값:Q",
+    txt = base.mark_text(baseline="bottom", dy=-5, color=INK, font=FONT, fontSize=12, fontWeight=600).encode(
+        x=alt.X("연도:N", sort=years), xOffset=alt.XOffset("구분:N", sort=kinds), y=alt.Y("값:Q", scale=ysc),
         text=alt.Text("값:Q", format=",.0f"))
     layers = [bars, txt]
     if len(ldf):
-        layers.append(alt.Chart(ldf).mark_rule(strokeDash=[6, 4], strokeWidth=2).encode(
-            y="값:Q",
-            color=alt.Color("구분:N", scale=alt.Scale(domain=domain_all, range=range_all), legend=alt.Legend(orient="top")),
+        lscale = alt.Scale(domain=ldf["구분"].tolist(), range=ldf["c"].tolist())
+        tscale = alt.Scale(domain=ldf["구분"].tolist(), range=ldf["tc"].tolist())
+        layers.append(alt.Chart(ldf).mark_rule(strokeDash=[6, 4], strokeWidth=1.8).encode(
+            y=alt.Y("값:Q", scale=ysc), color=alt.Color("구분:N", scale=lscale, legend=None),
             tooltip=[alt.Tooltip("구분:N"), alt.Tooltip("값:Q", title=unit_label, format=",.1f")]))
-    return style(alt.layer(*layers).resolve_scale(color="shared").properties(height=340))
+        for where, bl, dy in (("above", "bottom", -4), ("below", "top", 4)):
+            sub = ldf[ldf["pos"] == where]
+            if len(sub):
+                layers.append(alt.Chart(sub).mark_text(align="left", baseline=bl, dy=dy, dx=0, font=FONT, fontSize=12,
+                                                       fontWeight=600).encode(
+                    x=alt.value(6), y=alt.Y("값:Q", scale=ysc), text="라벨:N",
+                    color=alt.Color("구분:N", scale=tscale, legend=None)))
+    return style(alt.layer(*layers).resolve_scale(color="independent").properties(height=430))
 
 
 def render_pyeong_table(codes, disp, ctx):
