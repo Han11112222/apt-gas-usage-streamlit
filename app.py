@@ -688,86 +688,103 @@ def _agg_how(vals: pd.Series, w: pd.Series) -> float:
     return float(np.average(vals, weights=w))
 
 
-def render_pyeong_section(codes, disp):
-    """이 단지 전체 평균 + 평형별 참고 평균(단일 평형 단지들의 실제 평균 사용량)."""
+BAND_COLORS = {"20평형": "#f9a66c", "30평형": "#f47230", "40평형": "#c4501a", "50평형 이상": "#8f3a12"}
+
+
+def pyeong_ctx():
+    """평형별 참고값 계산에 필요한 자료 (단일 평형 단지 목록 + 비교 범위 선택)."""
     units = load_units_safe()
-    if units.empty:
-        return
+    comp = units[units["band"].isin(PY_BANDS)].groupby(["apartment_code", "band"])["hh"].sum().unstack(fill_value=0)
+    if comp.empty:
+        return {"units": units, "single": pd.DataFrame(columns=["band", "share", "sigungu"]), "scope": ""}
+    tot_all = units.groupby("apartment_code")["hh"].sum()
+    single = pd.DataFrame({"band": comp.idxmax(axis=1), "share": comp.max(axis=1) / tot_all.reindex(comp.index)})
+    single = single[single["share"] >= 0.9].join(master.set_index("apartment_code")["sigungu"])
+    scope = st.radio("평형별 참고값의 비교 범위", ["전체 (사이드바 조건 적용)", "같은 구·군"], horizontal=True, key="py_scope")
+    return {"units": units, "single": single, "scope": scope}
+
+
+def _pool(code, ctx):
+    pool = ctx["single"][ctx["single"].index != code]
+    if ctx["scope"].startswith("같은"):
+        gu = master.set_index("apartment_code")["sigungu"].get(code)
+        pool = pool[pool["sigungu"] == gu]
+    return pool
+
+
+def _apt_bands(code, ctx):
+    u = ctx["units"]
+    u = u[u["apartment_code"] == code]
+    comp_c = u[u["band"].isin(PY_BANDS)].groupby("band")["hh"].sum().reindex(PY_BANDS).fillna(0).astype(int)
+    return comp_c[comp_c > 0], int(u["hh"].sum())
+
+
+def year_pyeong_chart(code, ctx, cal):
+    """연도별: 이 단지 전체 평균(파랑) + 오른쪽에 평형별 참고 평균(주황 계열)."""
+    comp_c, total_hh = _apt_bands(code, ctx)
+    pool = _pool(code, ctx)
+    own = ap[ap["apartment_code"] == code].set_index("period")["per_hh"]
+    rows = []
+    for y in cal:
+        if y in own.index and pd.notna(own[y]):
+            rows.append({"연도": f"{y}년", "구분": "이 단지 전체", "값": float(own[y]),
+                         "설명": f"{total_hh:,}세대 전체"})
+        for b, n in comp_c.items():
+            cb = pool.index[pool["band"] == b]
+            sub = ap[(ap["period"] == y) & ap["apartment_code"].isin(cb)]
+            if len(sub) >= 3:
+                rows.append({"연도": f"{y}년", "구분": f"{b} 단일평형 평균", "값": _agg_how(sub["per_hh"], sub["hh"]),
+                             "설명": f"{b}만으로 구성된 단지 {len(sub)}개 평균 (이 단지 {b} {n:,}세대)"})
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return None
+    kinds = ["이 단지 전체"] + [f"{b} 단일평형 평균" for b in comp_c.index if f"{b} 단일평형 평균" in set(df["구분"])]
+    colors = [SERIES[0]] + [BAND_COLORS[k.split(" ")[0] if not k.startswith("50") else "50평형 이상"] for k in kinds[1:]]
+    years = [f"{y}년" for y in cal]
+    base = alt.Chart(df)
+    bars = base.mark_bar(size=26, cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
+        x=alt.X("연도:N", sort=years, title=None, axis=alt.Axis(grid=False, ticks=False, labelAngle=0)),
+        xOffset=alt.XOffset("구분:N", sort=kinds),
+        y=alt.Y("값:Q", title=unit_label, axis=alt.Axis(format=",.0f")),
+        color=alt.Color("구분:N", scale=alt.Scale(domain=kinds, range=colors), legend=alt.Legend(orient="top")),
+        tooltip=[alt.Tooltip("연도:N"), alt.Tooltip("구분:N"), alt.Tooltip("값:Q", title=unit_label, format=",.1f"),
+                 alt.Tooltip("설명:N")],
+    )
+    txt = base.mark_text(baseline="bottom", dy=-5, color=INK, font=FONT, fontSize=11).encode(
+        x=alt.X("연도:N", sort=years), xOffset=alt.XOffset("구분:N", sort=kinds), y="값:Q",
+        text=alt.Text("값:Q", format=",.0f"))
+    return style(alt.layer(bars, txt).properties(height=340))
+
+
+def render_pyeong_table(codes, disp, ctx):
+    """평형별 세대 구성 + 최근 N개년 참고 평균 (표)."""
     cal_all = calendar_cols(ap["period"].unique())
-    if not cal_all:
+    if not cal_all or ctx["units"].empty:
         return
     recent = cal_all[-n_recent:]
-    stat = (ap[ap["period"].isin(recent)].groupby("apartment_code")
-            .agg(v=("per_hh", "mean"), w=("hh", "mean")))
-
-    # 단일 평형 단지: 등록 세대의 90% 이상이 한 평형대인 단지
-    comp = units[units["band"].isin(PY_BANDS)].groupby(["apartment_code", "band"])["hh"].sum().unstack(fill_value=0)
-    tot_all = units.groupby("apartment_code")["hh"].sum()
-    dom = comp.idxmax(axis=1)
-    share = comp.max(axis=1) / tot_all.reindex(comp.index)
-    single = pd.DataFrame({"band": dom, "share": share})
-    single = single[single["share"] >= 0.9].join(master.set_index("apartment_code")["sigungu"])
-    single = single.join(stat, how="inner").dropna(subset=["v"])
-
-    chart_title("평형별 세대당 사용량 (참고)", f"최근 {len(recent)}개년 평균({recent[0]}~{recent[-1]}) · {unit_label} · {how}")
-    scope = st.radio("평형별 참고값의 비교 범위", ["전체 (사이드바 조건 적용)", "같은 구·군"], horizontal=True, key="py_scope")
-
+    stat = (ap[ap["period"].isin(recent)].groupby("apartment_code").agg(v=("per_hh", "mean"), w=("hh", "mean")))
+    single = ctx["single"].join(stat, how="inner").dropna(subset=["v"])
+    chart_title("평형별 세대 구성과 참고 사용량", f"최근 {len(recent)}개년 평균({recent[0]}~{recent[-1]}) · {unit_label} · {how}")
     for code in codes:
         if len(codes) > 1:
             st.markdown(f"**{disp[code]}**")
-        u = units[units["apartment_code"] == code]
-        comp_c = u[u["band"].isin(PY_BANDS)].groupby("band")["hh"].sum().reindex(PY_BANDS).fillna(0).astype(int)
-        total_hh = int(u["hh"].sum())
-        own = stat["v"].get(code, np.nan)
-        gu = master.set_index("apartment_code")["sigungu"].get(code)
+        comp_c, total_hh = _apt_bands(code, ctx)
         pool = single[single.index != code]
-        if scope.startswith("같은"):
-            pool = pool[pool["sigungu"] == gu]
-
-        rows, table = [], []
-        rows.append({"구분": "이 단지 전체 평균", "항목": f"이 단지 전체\n({total_hh:,}세대)", "값": own,
-                     "설명": f"{total_hh:,}세대 전체의 세대당 사용량"})
-        for b in PY_BANDS:
-            n = int(comp_c[b])
-            if n <= 0:
-                continue
+        if ctx["scope"].startswith("같은"):
+            pool = pool[pool["sigungu"] == master.set_index("apartment_code")["sigungu"].get(code)]
+        table = []
+        for b, n in comp_c.items():
             pb = pool[pool["band"] == b]
             val = _agg_how(pb["v"], pb["w"]) if len(pb) >= 3 else np.nan
-            pct = n / total_hh * 100 if total_hh else np.nan
-            rows.append({"구분": f"{b} 단일평형 단지 평균 (참고)", "항목": f"{b}\n(이 단지 {n:,}세대)", "값": val,
-                         "설명": f"{b}만으로 구성된 단지 {len(pb)}개의 평균"})
-            table.append({"평형": b, "이 단지 세대수": n, "비중(%)": pct,
+            table.append({"평형": b, "이 단지 세대수": n, "비중(%)": n / total_hh * 100 if total_hh else np.nan,
                           f"단일평형 단지 평균({unit_label})": val, "표본 단지수": len(pb)})
-        cdf = pd.DataFrame(rows)
-        order = cdf["항목"].tolist()
-        shown = cdf.dropna(subset=["값"])
-        if shown.empty:
-            st.info("표시할 값이 없습니다.")
-        else:
-            kinds = ["이 단지 전체 평균"] + [k for k in cdf["구분"].unique() if k != "이 단지 전체 평균"]
-            colors = [SERIES[0]] + [SERIES[1]] * (len(kinds) - 1)
-            base = alt.Chart(shown)
-            bars = base.mark_bar(size=40, cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
-                x=alt.X("항목:N", sort=order, title=None, axis=alt.Axis(grid=False, ticks=False, labelAngle=0, labelLimit=220)),
-                y=alt.Y("값:Q", title=unit_label, axis=alt.Axis(format=",.0f")),
-                color=alt.Color("구분:N", scale=alt.Scale(domain=kinds, range=colors), legend=alt.Legend(orient="top")),
-                tooltip=[alt.Tooltip("항목:N", title="항목"), alt.Tooltip("값:Q", title=unit_label, format=",.1f"),
-                         alt.Tooltip("설명:N", title="설명")],
-            )
-            txt = base.mark_text(baseline="bottom", dy=-6, color=INK, font=FONT, fontSize=12).encode(
-                x=alt.X("항목:N", sort=order), y="값:Q", text=alt.Text("값:Q", format=",.0f"))
-            layers = [bars, txt]
-            if pd.notna(own):
-                layers.append(alt.Chart(pd.DataFrame({"r": [own]})).mark_rule(
-                    color=INK2, strokeDash=[4, 3], strokeWidth=1).encode(y="r:Q"))
-            show_alt(style(alt.layer(*layers).properties(height=300)))
         if table:
             t = pd.DataFrame(table).set_index("평형")
             show_df(t.style.format({"이 단지 세대수": "{:,.0f}", "비중(%)": "{:.1f}", "표본 단지수": "{:,.0f}",
                                     f"단일평형 단지 평균({unit_label})": "{:,.0f}"}, na_rep="표본 부족"))
     st.caption("※ 가스 사용량은 단지 단위로만 집계되어 한 단지 안의 평형별 사용량은 직접 구할 수 없습니다. "
                "대신 ‘한 평형으로만 구성된 단지(등록 세대의 90% 이상)’들의 실제 평균 사용량을 평형별 참고값으로 보여줍니다 "
-               "(표본이 3개 단지 미만이면 ‘표본 부족’). 점선은 이 단지 전체 평균입니다.")
+               "(표본이 3개 단지 미만이면 ‘표본 부족’). 파랑은 이 단지 전체, 주황 계열은 같은 평형 단일평형 단지의 평균입니다.")
 
 
 # ── 단지 상세 (검색 탭·지도 탭 공용) ─────────────────────────
@@ -788,14 +805,19 @@ def render_apartments(codes, info_open=False):
         if len(cal) >= 3:
             tbl[f"3개년 이동평균({cal[-1]})"] = pv[cal].T.rolling(3, min_periods=3).mean().T[cal[-1]]
 
-    chart_title("연도별 세대당 사용량", unit_label)
+    chart_title("연도별 세대당 사용량", f"{unit_label} · 파랑=이 단지 전체 평균, 주황 계열=같은 평형 단일평형 단지의 평균(참고)")
+    ctx = pyeong_ctx()
     if tbl.empty or not cal:
         st.warning("선택한 단지는 12개월이 모두 채워진 연도가 없습니다.")
     else:
         if len(codes) == 1:
-            one = pv.loc[disp[codes[0]], cal].dropna()
-            bdf = pd.DataFrame({"그룹": [f"{c}년" for c in one.index], "값": one.values})
-            show_alt(bar_chart(bdf, unit_label))
+            ch = year_pyeong_chart(codes[0], ctx, cal) if not ctx["units"].empty else None
+            if ch is not None:
+                show_alt(ch)
+            else:
+                one = pv.loc[disp[codes[0]], cal].dropna()
+                bdf = pd.DataFrame({"그룹": [f"{c}년" for c in one.index], "값": one.values})
+                show_alt(bar_chart(bdf, unit_label))
         else:
             gl = pv[cal].reset_index().melt(id_vars="단지", var_name="연도", value_name="값").dropna()
             show_alt(grouped_bar_chart(gl, unit_label, slots))
@@ -847,7 +869,7 @@ def render_apartments(codes, info_open=False):
     mm = mm.rename(columns={"sales_ym": "월"})[["월", "단지", "값"]]
     show_alt(monthly_chart(mm, f"{unit}/세대/월", slots))
 
-    render_pyeong_section(codes, disp)
+    render_pyeong_table(codes, disp, ctx)
 
     info = master[master["apartment_code"].isin(codes)][
         ["apartment_code", "apartment_name", "sigungu", "address", "built_year", "households", "units", "area_band"]
@@ -1035,15 +1057,23 @@ def render_map_tab():
         row = m[m["apartment_code"] == code].iloc[0]
         st.subheader(f"🏢 {row['단지']}")
         st.caption(f"{row['구']} · 준공 {row['준공']} · {row['값_txt']} (최근 {len(recent)}개년 평균)")
-        facts = pd.DataFrame([{
-            "단지코드": code, "단지명": row["단지"], "구·군": row["구"], "주소": row.get("address"),
-            "준공연도": row["준공"], "세대수": row["세대"],
-            "전용면적별 세대수": area_text(code, load_units_safe()),
-            "면적대": row.get("area_band"), f"최근 {len(recent)}개년 평균({unit_label})": round(float(row["값"]), 1),
-        }]).T.rename(columns={0: "값"})
-        facts["값"] = facts["값"].astype(str)
-        st.markdown("**단지 정보**")
-        show_df(facts)
+        import html as _html
+        _units = load_units_safe()
+        cells = [("단지코드", code), ("단지명", row["단지"]), ("구·군", row["구"]), ("준공연도", row["준공"]),
+                 ("세대수", row["세대"]), ("면적대(전용)", row.get("area_band") or "-"),
+                 (f"최근 {len(recent)}개년 평균 ({unit_label})", f"{float(row['값']):,.0f}")]
+        th = "".join(f"<th>{_html.escape(str(k))}</th>" for k, _ in cells)
+        td = "".join(f"<td>{_html.escape(str(v))}</td>" for _, v in cells)
+        st.markdown(
+            "<style>.apt-info{width:100%;border-collapse:collapse;font-size:13.5px;margin:4px 0 6px 0}"
+            ".apt-info th{text-align:left;font-weight:500;opacity:.65;padding:6px 10px;border-bottom:1px solid rgba(128,128,128,.3)}"
+            ".apt-info td{padding:8px 10px;font-weight:600}</style>"
+            f"<table class='apt-info'><tr>{th}</tr><tr>{td}</tr></table>"
+            f"<div style='font-size:13px;margin:2px 10px'><span style='opacity:.65'>주소</span> "
+            f"{_html.escape(str(row.get('address') or '-'))}</div>"
+            f"<div style='font-size:13px;margin:4px 10px 10px'><span style='opacity:.65'>전용면적별 세대수</span> "
+            f"{_html.escape(area_text(code, _units))}</div>",
+            unsafe_allow_html=True)
         render_apartments([code])
     else:
         st.info("지도에서 점을 클릭하거나 위에서 이름으로 찾으세요.")
