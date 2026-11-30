@@ -826,13 +826,11 @@ def render_map_tab():
               for r in m.sort_values(["구", "단지"]).itertuples()}
     NONE_PICK = "(지도에서 선택)"
     click_code = selected_map_code()
-    if click_code != st.session_state.get("_last_click"):
+    if click_code != st.session_state.get("_last_click"):   # 지도 클릭이 새로 일어남
         st.session_state["_last_click"] = click_code
         if click_code:
-            st.session_state["map_pick"] = NONE_PICK
-    if st.session_state.get("map_pick") not in labels and st.session_state.get("map_pick") != NONE_PICK:
-        st.session_state["map_pick"] = NONE_PICK
-    sel_code = labels.get(st.session_state.get("map_pick"), click_code)
+            st.session_state["_sel_code"] = click_code
+    sel_code = st.session_state.get("_sel_code")
     if sel_code not in set(m["apartment_code"]):
         sel_code = None
 
@@ -906,7 +904,18 @@ def render_map_tab():
     st.caption(f"좌표가 있고 12개월 데이터가 있는 단지 {len(m):,}개만 표시됩니다.")
 
     # 이름으로 찾기 (지도 클릭 대신)
-    st.selectbox("또는 이름으로 찾기 (선택하면 지도에 붉은색으로 표시)", [NONE_PICK] + list(labels.keys()), key="map_pick")
+    opts = [NONE_PICK] + list(labels.keys())
+    code_to_label = {v: k for k, v in labels.items()}
+    cur_idx = opts.index(code_to_label[sel_code]) if sel_code in code_to_label else 0
+
+    box_key = f"map_pick_box_{sel_code}"
+
+    def _on_pick():
+        v = st.session_state.get(box_key, NONE_PICK)
+        st.session_state["_sel_code"] = labels.get(v)
+
+    st.selectbox("또는 이름으로 찾기 (선택하면 지도에 붉은색으로 표시)", opts, index=cur_idx,
+                 key=box_key, on_change=_on_pick)
     code = sel_code
     if code:
         st.divider()
