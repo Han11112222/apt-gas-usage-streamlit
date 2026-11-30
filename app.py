@@ -700,17 +700,24 @@ BAND_COLORS = {"20평형": "#e6b66b", "30평형": "#d9824a", "40평형": "#b4533
 def pyeong_ctx():
     """평형별 참고값 계산에 필요한 자료 (단일 평형 단지 목록 + 비교 범위 선택)."""
     units = load_units_safe()
-    ref = st.checkbox("이 단지의 평형별 추정 평균 보기", value=True, key="py_ref",
-                      help="이 단지 안의 평형별 사용량은 실측값이 없어, 한 평형으로만 구성된 다른 단지들의 평형별 상대 사용량으로 "
-                           "추정합니다. 끄면 단지 전체 실측값만 보여줍니다.")
+    c_ref, c_gu = st.columns(2)
+    with c_ref:
+        ref = st.checkbox("이 단지의 평형별 추정 평균 보기", value=True, key="py_ref",
+                          help="이 단지 안의 평형별 사용량은 실측값이 없어, 한 평형으로만 구성된 다른 단지들의 평형별 상대 사용량으로 "
+                               "추정합니다. 끄면 단지 전체 실측값만 보여줍니다.")
+    with c_gu:
+        try:
+            gu_on = st.toggle("같은 구·군 평균도 함께 보기", value=False, key="py_gu",
+                              help="켜면 이 단지가 속한 구·군의 평균(전체·평형별)을 연한 회색 막대로 오른쪽에 추가합니다.")
+        except AttributeError:
+            gu_on = st.checkbox("같은 구·군 평균도 함께 보기", value=False, key="py_gu")
     comp = units[units["band"].isin(PY_BANDS)].groupby(["apartment_code", "band"])["hh"].sum().unstack(fill_value=0)
     if comp.empty or not ref:
-        return {"units": units, "single": pd.DataFrame(columns=["band", "share", "sigungu"]), "scope": "", "ref": False}
+        return {"units": units, "single": pd.DataFrame(columns=["band", "share", "sigungu"]), "scope": "", "ref": False, "gu": gu_on}
     tot_all = units.groupby("apartment_code")["hh"].sum()
     single = pd.DataFrame({"band": comp.idxmax(axis=1), "share": comp.max(axis=1) / tot_all.reindex(comp.index)})
     single = single[single["share"] >= 0.9].join(master.set_index("apartment_code")["sigungu"])
-    scope = st.radio("추정에 쓰는 비교 단지 범위", ["전체 (사이드바 조건 적용)", "같은 구·군"], horizontal=True, key="py_scope")
-    return {"units": units, "single": single, "scope": scope, "ref": True}
+    return {"units": units, "single": single, "scope": "전체", "ref": True, "gu": gu_on}
 
 
 def _pool(code, ctx):
@@ -765,41 +772,53 @@ def year_pyeong_chart(code, ctx, cal):
                 for b, v in est.items():
                     rows.append({"연도": f"{y}년", "구분": f"{b} 추정", "값": v,
                                  "설명": f"이 단지 {b} {int(comp_c[b]):,}세대의 추정 평균 (실측 아님)"})
+    gname = master.set_index("apartment_code")["sigungu"].get(code)
+    gu_kinds = []
+    if ctx.get("gu") and pd.notna(gname):
+        gser = master.set_index("apartment_code")["sigungu"]
+        gcodes = gser.index[gser == gname]
+        sgu = ctx["single"][ctx["single"]["sigungu"] == gname] if pool is not None else None
+        for y in cal:
+            sub = ap[(ap["period"] == y) & ap["apartment_code"].isin(gcodes)]
+            if len(sub):
+                rows.append({"연도": f"{y}년", "구분": f"{gname} 전체 평균", "값": _agg_how(sub["per_hh"], sub["hh"]),
+                             "설명": f"{gname} {len(sub)}개 단지 평균"})
+            if sgu is not None:
+                for b in comp_c.index:
+                    cb = sgu.index[(sgu["band"] == b) & (sgu.index != code)]
+                    sub = ap[(ap["period"] == y) & ap["apartment_code"].isin(cb)]
+                    if len(sub) >= 3:
+                        rows.append({"연도": f"{y}년", "구분": f"{gname} {b} 평균", "값": _agg_how(sub["per_hh"], sub["hh"]),
+                                     "설명": f"{gname}의 {b}만으로 구성된 단지 {len(sub)}개 평균"})
     df = pd.DataFrame(rows)
     if df.empty:
         return None
-    kinds = ["이 단지 전체"] + [f"{b} 추정" for b in comp_c.index if f"{b} 추정" in set(df["구분"])]
-    colors = [APT_COLOR] + [BAND_COLORS[k[:-3]] for k in kinds[1:]]
+    present = set(df["구분"])
+    est_kinds = [f"{b} 추정" for b in comp_c.index if f"{b} 추정" in present]
+    gu_kinds = ([f"{gname} 전체 평균"] if f"{gname} 전체 평균" in present else []) + \
+               [f"{gname} {b} 평균" for b in comp_c.index if f"{gname} {b} 평균" in present]
+    GRAYS = ["#c5c9d0", "#d6d9de", "#b3b8c1", "#e1e3e7"]
+    kinds = ["이 단지 전체"] + est_kinds + gu_kinds
+    colors = [APT_COLOR] + [BAND_COLORS[k[:-3]] for k in est_kinds] + GRAYS[:len(gu_kinds)]
     years = [f"{y}년" for y in cal]
 
     # ── 가로 점선: 비교 범위(전체 / 같은 구·군)의 평균 ──
     recent = cal[-n_recent:]
     stat = ap[ap["period"].isin(recent)].groupby("apartment_code").agg(v=("per_hh", "mean"), w=("hh", "mean"))
-    scope_gu = bool(ctx.get("ref") and ctx["scope"].startswith("같은"))
     gu_of = master.set_index("apartment_code")["sigungu"]
     my_gu = gu_of.get(code)
     sp_all = ctx["single"].join(stat, how="inner").dropna(subset=["v"]) if pool is not None else None
     if sp_all is not None:
         sp_all = sp_all[sp_all.index != code]
-
-    def make_lines(label, in_gu):
-        out = []
-        pl = stat[stat.index.map(lambda c: gu_of.get(c) == my_gu)] if in_gu else stat
-        if len(pl):
-            out.append((f"{label} 전체 평균", _agg_how(pl["v"], pl["w"]),
-                        GU_COLOR if in_gu else "#8b8f98", GU_TEXT if in_gu else "#4b5160"))
-        if sp_all is not None:
-            sp = sp_all[sp_all["sigungu"] == my_gu] if in_gu else sp_all
-            for b in comp_c.index:
-                pb = sp[sp["band"] == b]
-                if len(pb) >= 3:
-                    out.append((f"{label} {b} 단지 평균", _agg_how(pb["v"], pb["w"]),
-                                GU_LINE[b] if in_gu else LINE_COLORS[b], GU_TEXT if in_gu else LINE_TEXT[b]))
-        return out
-
-    lines = make_lines("전체", False)
-    if scope_gu:
-        lines += make_lines(str(my_gu), True)
+    lines = []
+    pl = stat
+    if len(pl):
+        lines.append(("전체 평균", _agg_how(pl["v"], pl["w"]), "#8b8f98", "#4b5160"))
+    if sp_all is not None:
+        for b in comp_c.index:
+            pb = sp_all[sp_all["band"] == b]
+            if len(pb) >= 3:
+                lines.append((f"전체 {b} 단지 평균", _agg_how(pb["v"], pb["w"]), LINE_COLORS[b], LINE_TEXT[b]))
     ldf = pd.DataFrame([{"구분": n, "값": v, "c": c, "tc": t, "라벨": f"{n.replace(' 단지 평균', '').replace(' 전체 평균', '')} {v:,.0f}".replace("전체 전체", "전체")}
                         for n, v, c, t in lines])
 
@@ -815,7 +834,7 @@ def year_pyeong_chart(code, ctx, cal):
 
     ysc = alt.Scale(domain=[0, ytop], nice=False)
     base = alt.Chart(df)
-    bars = base.mark_bar(size=28, cornerRadiusTopLeft=6, cornerRadiusTopRight=6).encode(
+    bars = base.mark_bar(size=28 if len(kinds) <= 4 else 20, cornerRadiusTopLeft=6, cornerRadiusTopRight=6).encode(
         x=alt.X("연도:N", sort=years, title=None, axis=alt.Axis(grid=False, ticks=False, labelAngle=0, labelFontSize=13)),
         xOffset=alt.XOffset("구분:N", sort=kinds),
         y=alt.Y("값:Q", title=unit_label, scale=ysc, axis=alt.Axis(format=",.0f", tickCount=8)),
@@ -823,7 +842,7 @@ def year_pyeong_chart(code, ctx, cal):
         tooltip=[alt.Tooltip("연도:N"), alt.Tooltip("구분:N"), alt.Tooltip("값:Q", title=unit_label, format=",.1f"),
                  alt.Tooltip("설명:N")],
     )
-    txt = base.mark_text(baseline="bottom", dy=-5, color=INK, font=FONT, fontSize=12, fontWeight=600).encode(
+    txt = base.mark_text(baseline="bottom", dy=-5, color=INK, font=FONT, fontSize=12 if len(kinds) <= 4 else 10, fontWeight=600).encode(
         x=alt.X("연도:N", sort=years), xOffset=alt.XOffset("구분:N", sort=kinds), y=alt.Y("값:Q", scale=ysc),
         text=alt.Text("값:Q", format=",.0f"))
     layers = [bars, txt]
@@ -908,7 +927,7 @@ def render_apartments(codes, info_open=False):
 
     ctx = pyeong_ctx()
     chart_title("연도별 세대당 사용량", f"{unit_label}" + (" · 파랑=이 단지 전체(실측), 주황 계열=이 단지 평형별 추정" if ctx["ref"] else " · 파랑=이 단지 전체(실측)")
-                + f" · 점선=비교 범위 평균(최근 {n_recent}개년)")
+                + f" · 점선=전체 평균(최근 {n_recent}개년)" + (" · 연한 회색 막대=같은 구·군 평균" if ctx.get("gu") else ""))
     if tbl.empty or not cal:
         st.warning("선택한 단지는 12개월이 모두 채워진 연도가 없습니다.")
     else:
