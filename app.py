@@ -795,11 +795,16 @@ def year_pyeong_chart(code, ctx, cal):
         return None
     present = set(df["구분"])
     est_kinds = [f"{b} 추정" for b in comp_c.index if f"{b} 추정" in present]
-    gu_kinds = ([f"{gname} 전체 평균"] if f"{gname} 전체 평균" in present else []) + \
-               [f"{gname} {b} 평균" for b in comp_c.index if f"{gname} {b} 평균" in present]
-    GRAYS = ["#c5c9d0", "#d6d9de", "#b3b8c1", "#e1e3e7"]
-    kinds = ["이 단지 전체"] + est_kinds + gu_kinds
-    colors = [APT_COLOR] + [BAND_COLORS[k[:-3]] for k in est_kinds] + GRAYS[:len(gu_kinds)]
+    GRAY = "#cfd3da"
+    # 각 막대 바로 오른쪽에 짝이 되는 구·군 평균(연한 회색)을 붙인다
+    kinds, colors = ["이 단지 전체"], [APT_COLOR]
+    if f"{gname} 전체 평균" in present:
+        kinds.append(f"{gname} 전체 평균"); colors.append(GRAY)
+    for b in comp_c.index:
+        if f"{b} 추정" in present:
+            kinds.append(f"{b} 추정"); colors.append(BAND_COLORS[b])
+        if f"{gname} {b} 평균" in present:
+            kinds.append(f"{gname} {b} 평균"); colors.append(GRAY)
     years = [f"{y}년" for y in cal]
 
     # ── 가로 점선: 비교 범위(전체 / 같은 구·군)의 평균 ──
