@@ -688,6 +688,7 @@ def _agg_how(vals: pd.Series, w: pd.Series) -> float:
     return float(np.average(vals, weights=w))
 
 
+LINE_COLORS = {"20평형": "#fbc9a0", "30평형": "#f7a977", "40평형": "#dc9467", "50평형 이상": "#bf8264"}
 BAND_COLORS = {"20평형": "#f9a66c", "30평형": "#f47230", "40평형": "#c4501a", "50평형 이상": "#8f3a12"}
 
 
@@ -765,12 +766,38 @@ def year_pyeong_chart(code, ctx, cal):
     kinds = ["이 단지 전체"] + [f"{b} 추정" for b in comp_c.index if f"{b} 추정" in set(df["구분"])]
     colors = [SERIES[0]] + [BAND_COLORS[k[:-3]] for k in kinds[1:]]
     years = [f"{y}년" for y in cal]
+
+    # ── 가로 점선: 비교 범위(전체 / 같은 구·군)의 평균 ──
+    recent = cal[-n_recent:]
+    stat = ap[ap["period"].isin(recent)].groupby("apartment_code").agg(v=("per_hh", "mean"), w=("hh", "mean"))
+    scope_gu = ctx.get("ref") and ctx["scope"].startswith("같은")
+    gu_of = master.set_index("apartment_code")["sigungu"]
+    my_gu = gu_of.get(code)
+    allpool = stat if not scope_gu else stat[stat.index.map(lambda c: gu_of.get(c) == my_gu)]
+    scope_txt = f"{my_gu} " if scope_gu else "전체 "
+    lines = []
+    if len(allpool):
+        lines.append((f"{my_gu} 전체 평균" if scope_gu else "전체 단지 평균", _agg_how(allpool["v"], allpool["w"]), "#8a8a8a"))
+    if pool is not None:
+        sp = ctx["single"].join(stat, how="inner").dropna(subset=["v"])
+        sp = sp[sp.index != code]
+        if scope_gu:
+            sp = sp[sp["sigungu"] == my_gu]
+        for b in comp_c.index:
+            pb = sp[sp["band"] == b]
+            if len(pb) >= 3:
+                lines.append((f"{scope_txt}{b} 단지 평균", _agg_how(pb["v"], pb["w"]), LINE_COLORS[b]))
+    ldf = pd.DataFrame([{"구분": f"{n} {v:,.0f}", "값": v, "c": c} for n, v, c in lines])
+    ldomain = ldf["구분"].tolist() if len(ldf) else []
+    domain_all = kinds + ldomain
+    range_all = colors + (ldf["c"].tolist() if len(ldf) else [])
+
     base = alt.Chart(df)
     bars = base.mark_bar(size=26, cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
         x=alt.X("연도:N", sort=years, title=None, axis=alt.Axis(grid=False, ticks=False, labelAngle=0)),
         xOffset=alt.XOffset("구분:N", sort=kinds),
         y=alt.Y("값:Q", title=unit_label, axis=alt.Axis(format=",.0f")),
-        color=alt.Color("구분:N", scale=alt.Scale(domain=kinds, range=colors), legend=alt.Legend(orient="top")),
+        color=alt.Color("구분:N", scale=alt.Scale(domain=domain_all, range=range_all), legend=alt.Legend(orient="top")),
         tooltip=[alt.Tooltip("연도:N"), alt.Tooltip("구분:N"), alt.Tooltip("값:Q", title=unit_label, format=",.1f"),
                  alt.Tooltip("설명:N")],
     )
@@ -778,10 +805,12 @@ def year_pyeong_chart(code, ctx, cal):
         x=alt.X("연도:N", sort=years), xOffset=alt.XOffset("구분:N", sort=kinds), y="값:Q",
         text=alt.Text("값:Q", format=",.0f"))
     layers = [bars, txt]
-    if overall_recent is not None:
-        rl = pd.DataFrame({"r": [overall_recent], "t": [f"전체 단지 평균 {overall_recent:,.0f} (최근 {n_recent}개년)"]})
-        layers.append(alt.Chart(rl).mark_rule(color=INK2, strokeDash=[5, 4], strokeWidth=1.5).encode(y="r:Q"))
-    return style(alt.layer(*layers).properties(height=340))
+    if len(ldf):
+        layers.append(alt.Chart(ldf).mark_rule(strokeDash=[6, 4], strokeWidth=2).encode(
+            y="값:Q",
+            color=alt.Color("구분:N", scale=alt.Scale(domain=domain_all, range=range_all), legend=alt.Legend(orient="top")),
+            tooltip=[alt.Tooltip("구분:N"), alt.Tooltip("값:Q", title=unit_label, format=",.1f")]))
+    return style(alt.layer(*layers).resolve_scale(color="shared").properties(height=340))
 
 
 def render_pyeong_table(codes, disp, ctx):
@@ -848,7 +877,7 @@ def render_apartments(codes, info_open=False):
 
     ctx = pyeong_ctx()
     chart_title("연도별 세대당 사용량", f"{unit_label}" + (" · 파랑=이 단지 전체(실측), 주황 계열=이 단지 평형별 추정" if ctx["ref"] else " · 파랑=이 단지 전체(실측)")
-                + (f" · 점선=전체 단지 평균 {overall_recent:,.0f} (최근 {n_recent}개년)" if overall_recent is not None else ""))
+                + f" · 점선=비교 범위 평균(최근 {n_recent}개년)")
     if tbl.empty or not cal:
         st.warning("선택한 단지는 12개월이 모두 채워진 연도가 없습니다.")
     else:
