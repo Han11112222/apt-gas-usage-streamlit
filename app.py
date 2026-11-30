@@ -629,7 +629,7 @@ else:
 
 
 # ── 단지 상세 (검색 탭·지도 탭 공용) ─────────────────────────
-def render_apartments(codes):
+def render_apartments(codes, info_open=False):
     names = master.set_index("apartment_code")["apartment_name"]
     disp = {c: f"{names[c]} ({c})" for c in codes}
     slots = {disp[c]: SERIES[i] for i, c in enumerate(codes)}  # 선택 순서대로 고정 배정
@@ -746,7 +746,7 @@ def render_apartments(codes):
         "built_year": "준공연도", "households": "세대수(정보)", "units": "세대수(면적등록)",
         "avg_area": "평균 전용면적(㎡)", "area_band": "면적대",
     })
-    with st.expander("단지 기본 정보"):
+    with st.expander("단지 기본 정보", expanded=info_open):
         show_df(info, hide_index=True)
 
 
@@ -817,6 +817,7 @@ def render_map_tab():
     m["구"] = m["sigungu"].fillna("-")
     m["준공"] = m["built_year"].map(lambda y: f"{int(y)}년" if pd.notna(y) else "미상")
     m["값_txt"] = m["값"].map(lambda v: f"{v:,.1f} {unit_label}")
+    m["세대"] = pd.to_numeric(m["households"], errors="coerce").map(lambda v: f"{int(v):,}세대" if pd.notna(v) else "세대수 미상")
 
     chart_title(f"단지별 세대당 사용량 지도 · 최근 {len(recent)}개년 평균({recent[0]}~{recent[-1]})",
                 "점을 클릭하면 아래에 그 단지의 사용량이 표시됩니다 · 색이 진할수록 사용량이 많음 · 주황색 선은 달구벌대로")
@@ -842,8 +843,8 @@ def render_map_tab():
         layers.append(pdk.Layer("PathLayer", id="road", data=[{"path": path}], get_path="path",
                                 get_color=[244, 162, 97, 170], width_min_pixels=4, get_width=30,
                                 pickable=False))
-        labels = [{"pos": path[int(len(path) * f)], "t": "달구벌대로"} for f in (0.15, 0.5, 0.85)]
-        layers.append(pdk.Layer("TextLayer", id="road_label", data=labels, get_position="pos",
+        road_labels = [{"pos": path[int(len(path) * f)], "t": "달구벌대로"} for f in (0.15, 0.5, 0.85)]
+        layers.append(pdk.Layer("TextLayer", id="road_label", data=road_labels, get_position="pos",
                                 get_text="t", get_size=14, get_color=[214, 122, 52, 255],
                                 get_text_anchor="'middle'", get_alignment_baseline="'bottom'",
                                 font_family="'Malgun Gothic','Noto Sans KR',sans-serif",
@@ -851,7 +852,7 @@ def render_map_tab():
                                 background=False, billboard=True))
     layers.append(pdk.Layer(
         "ScatterplotLayer", id="apts",
-        data=m[["apartment_code", "단지", "구", "준공", "값_txt", "lat", "lon", "color"]],
+        data=m[["apartment_code", "단지", "구", "준공", "세대", "값_txt", "lat", "lon", "color"]],
         get_position="[lon, lat]", get_fill_color="color", get_radius=70,
         radius_min_pixels=4, radius_max_pixels=14, pickable=True, auto_highlight=True,
         highlight_color=[25, 25, 25, 90],
@@ -878,7 +879,7 @@ def render_map_tab():
     deck = pdk.Deck(
         layers=layers,
         initial_view_state=pdk.ViewState(latitude=view_lat, longitude=view_lon, zoom=view_zoom, pitch=0),
-        tooltip={"html": "<b>{단지}</b><br>{구} · 준공 {준공}<br>세대당 {값_txt}",
+        tooltip={"html": "<b>{단지}</b><br>{구} · 준공 {준공} · {세대}<br>세대당 {값_txt}",
                  "style": {"backgroundColor": "#191919", "color": "#ffffff", "fontSize": "13px",
                            "padding": "8px 10px", "borderRadius": "6px"}},
         map_style=MAP_STYLE,
@@ -922,6 +923,15 @@ def render_map_tab():
         row = m[m["apartment_code"] == code].iloc[0]
         st.subheader(f"🏢 {row['단지']}")
         st.caption(f"{row['구']} · 준공 {row['준공']} · {row['값_txt']} (최근 {len(recent)}개년 평균)")
+        facts = pd.DataFrame([{
+            "단지코드": code, "단지명": row["단지"], "구·군": row["구"], "주소": row.get("address"),
+            "준공연도": row["준공"], "세대수": row["세대"],
+            "평균 전용면적(㎡)": None if pd.isna(row.get("avg_area")) else round(float(row["avg_area"]), 1),
+            "면적대": row.get("area_band"), f"최근 {len(recent)}개년 평균({unit_label})": round(float(row["값"]), 1),
+        }]).T.rename(columns={0: "값"})
+        facts["값"] = facts["값"].astype(str)
+        st.markdown("**단지 정보**")
+        show_df(facts)
         render_apartments([code])
     else:
         st.info("지도에서 점을 클릭하거나 위에서 이름으로 찾으세요.")
