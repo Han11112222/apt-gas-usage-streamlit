@@ -186,7 +186,8 @@ def color_slots(selected: list, universe: list) -> dict:
 
 CSS = """
 <style>
-.block-container {padding-top: 2.2rem;}
+.block-container {padding-top: 4rem;}
+h1 {padding-top: .4rem; line-height: 1.35 !important;}
 .ct {font-size: 21px; font-weight: 700; color: inherit; margin: 2px 0 0 0;}
 .cs {font-size: 14px; opacity: .7; margin: 2px 0 8px 0;}
 .kpi-row {display: grid; grid-template-columns: 1.5fr 1fr 1fr 1fr; gap: 12px; margin: 6px 0 22px 0;}
@@ -369,6 +370,26 @@ def sort_labels(labels, order=None):
     return sorted(labels, key=lambda x: (x == BUILT_NONE, str(x)))
 
 
+AGE_FILTERS = {  # 준공 후 경과년수 = 기준연도 − 준공연도
+    "전체": None,
+    "5년 이하": (0, 5),
+    "10년 이하 (신축)": (0, 10),
+    "20년 이하": (0, 20),
+    "10년 초과 (구축)": (11, 200),
+    "20년 초과 (노후)": (21, 200),
+    "30년 초과": (31, 200),
+}
+AGE_GROUPS = ["5년 이하 · 신축", "6~10년 · 신축", "11~20년 · 구축", "21~30년 · 구축", "30년 초과 · 구축"]
+
+
+def make_age_group(year: pd.Series, ref_year: int) -> pd.Series:
+    out = pd.Series(BUILT_NONE, index=year.index, dtype=object)
+    ok = year.notna()
+    age = ref_year - year[ok].astype(int)
+    out[ok] = pd.cut(age, bins=[-1000, 5, 10, 20, 30, 1000], labels=AGE_GROUPS).astype(object)
+    return out
+
+
 def make_built_group(year: pd.Series, mode: str) -> pd.Series:
     out = pd.Series(BUILT_NONE, index=year.index, dtype=object)
     ok = year.notna()
@@ -479,7 +500,8 @@ def render_matrix(ap, how, n_recent, unit_label):
                               labelExpr="split(replace(datum.label, ' (', '|('), '|')")),
     )
     rect = base.mark_rect(stroke="white", strokeWidth=2, cornerRadius=3).encode(
-        color=alt.Color("t:Q", scale=alt.Scale(domain=[0, 1], range=["#e9f0fa", "#24476e"]), legend=None),
+        color=alt.Color("t:Q", legend=None, scale=alt.Scale(
+            domain=[0, 0.25, 0.5, 0.75, 1], range=["#f7f1e8", "#f3d3a6", "#e9a066", "#c8553d", "#7a2430"])),
         opacity=alt.Opacity("표본:Q", scale=None),
         tooltip=[alt.Tooltip("면적대:N"), alt.Tooltip("구·군:N"),
                  alt.Tooltip("값:Q", title=unit_label, format=",.0f"),
@@ -488,10 +510,12 @@ def render_matrix(ap, how, n_recent, unit_label):
     )
     text = base.mark_text(font=FONT, fontSize=13, fontWeight="bold").encode(
         text="표시:N",
-        color=alt.condition(alt.datum.t > 0.55, alt.value("white"), alt.value(INK)),
+        color=alt.condition(alt.datum.t > 0.62, alt.value("white"), alt.value("#3b2a24")),
     )
+    best = base.transform_filter(alt.datum.top).mark_rect(
+        fill=None, stroke="#2b1b17", strokeWidth=2, cornerRadius=3)
     h = max(180, 62 * len(row_order) + 40)
-    show_alt(style(alt.layer(rect, text).properties(height=h)))
+    show_alt(style(alt.layer(rect, best, text).properties(height=h)))
     st.caption("흐린 칸 = 단지 3개 미만(표본 적음). 칸 위에 마우스를 올리면 단지 수와 면적대 평균 대비 %가 보입니다.")
 
 
@@ -547,6 +571,7 @@ def render_group_tab(ap, group_col, how, n_recent, unit_label, order=None, key="
 # ──────────────────────────────────────────────────────────────
 # 메인
 # ──────────────────────────────────────────────────────────────
+st.markdown(CSS, unsafe_allow_html=True)  # 제목 위쪽 여백이 먼저 적용되도록
 st.title("🔥 공동주택 세대당 가스 사용량")
 
 try:
@@ -595,6 +620,13 @@ with st.sidebar:
     if (by_lo, by_hi) == (BY_MIN, BY_MAX):
         by_lo, by_hi = None, None
 
+    REF_YEAR = int(fact_all["sales_ym"].max().year)
+    age_pick = st.selectbox(
+        "신축 / 구축 (준공 후 경과년수)", list(AGE_FILTERS.keys()),
+        help=f"경과년수 = {REF_YEAR}년(데이터 최종 연도) − 준공연도. 신축 = 10년 이하, 구축 = 10년 초과. "
+             "준공연도를 모르는 단지는 이 조건을 고르면 제외됩니다. 위 준공연도 바와 함께 적용됩니다.",
+    )
+
     area_opts = AREA_LABELS + [AREA_NONE]
     sel_areas = st.multiselect(
         "면적대 (공급평형 기준)", area_opts,
@@ -634,12 +666,16 @@ if min_hh > 0:
 if by_lo is not None:
     _by = pd.to_numeric(ap_all["built_year"], errors="coerce")
     ap_all = ap_all[(_by >= by_lo) & (_by <= by_hi)]
+if AGE_FILTERS[age_pick] is not None:
+    _age = REF_YEAR - pd.to_numeric(ap_all["built_year"], errors="coerce")
+    _lo, _hi = AGE_FILTERS[age_pick]
+    ap_all = ap_all[(_age >= _lo) & (_age <= _hi)]
 if sel_areas:
     ap_all = ap_all[ap_all["area_band"].isin(sel_areas)]
 ap = ap_all[ap_all["sigungu"].isin(sel_sigungu)] if sel_sigungu else ap_all
 
 if ap.empty:
-    st.warning("조건에 맞는 데이터가 없습니다. 세부 조건(구·군, 준공 시기, 면적대, 세대기준)을 확인하세요.")
+    st.warning("조건에 맞는 데이터가 없습니다. 세부 조건(구·군, 준공 시기, 신축/구축, 면적대, 세대기준)을 확인하세요.")
     st.stop()
 
 # ── 요약 카드 ────────────────────────────────────────────────
@@ -1317,10 +1353,16 @@ if view == "면적별":
 
 # ── 준공연도별 ───────────────────────────────────────────────
 if view == "준공연도별":
-    mode = st.radio("묶음 단위", ["10년 단위(연대)", "5년 단위", "연도별"], horizontal=True)
+    mode = st.radio("묶음 단위", ["경과년수 (신축·구축)", "10년 단위(연대)", "5년 단위", "연도별"], horizontal=True)
     ap_b = ap.copy()
-    ap_b["built_grp"] = make_built_group(ap_b["built_year"], mode)
-    render_group_tab(ap_b, "built_grp", how, n_recent, unit_label, key="built", overall=overall_recent)
+    if mode.startswith("경과"):
+        ap_b["built_grp"] = make_age_group(ap_b["built_year"], REF_YEAR)
+        st.caption(f"경과년수 = {REF_YEAR}년 − 준공연도 · 신축 = 10년 이하, 구축 = 10년 초과")
+        render_group_tab(ap_b, "built_grp", how, n_recent, unit_label, key="age", overall=overall_recent,
+                         order=AGE_GROUPS + [BUILT_NONE])
+    else:
+        ap_b["built_grp"] = make_built_group(ap_b["built_year"], mode)
+        render_group_tab(ap_b, "built_grp", how, n_recent, unit_label, key="built", overall=overall_recent)
 
 # ── 아파트 검색 ──────────────────────────────────────────────
 if view == "아파트 검색":
