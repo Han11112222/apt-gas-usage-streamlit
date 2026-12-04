@@ -23,14 +23,13 @@ from google.oauth2 import service_account
 PROJECT = "dse-marketing"
 DATASET = f"{PROJECT}.sales"
 
-AREA_BINS = [0, 40, 60, 85, 102, 135, np.inf]  # (a, b] 구간 (DB의 면적대와 동일)
-AREA_LABELS = [  # 평형(공급면적 ≈ 평형×3.3㎡) / 전용면적 구간 — 구간별 공급평형 중앙값 기준 대략값
-    "10평형대 (공급 약 40㎡) / 전용 40㎡ 이하",
-    "20평형대 (공급 약 70㎡) / 전용 40~60㎡",
-    "30평형대 (공급 약 100㎡) / 전용 60~85㎡",
-    "30평형대 후반 (공급 약 115㎡) / 전용 85~102㎡",
-    "40평형대 (공급 약 140㎡) / 전용 102~135㎡",
-    "50평형↑ (공급 약 180㎡) / 전용 135㎡ 초과",
+AREA_BINS = [0, 20, 30, 40, 50, np.inf]  # 단지 내 세대 평균 '공급평형' 구간 [a, b)  (공급면적 ≈ 평형×3.3㎡)
+AREA_LABELS = [
+    "10평형대 (공급 66㎡ 미만)",
+    "20평형대 (공급 66~99㎡)",
+    "30평형대 (공급 99~132㎡)",
+    "40평형대 (공급 132~165㎡)",
+    "50평형 이상 (공급 165㎡ 이상)",
 ]
 AREA_NONE = "면적 미등록"
 BUILT_NONE = "미상"
@@ -206,7 +205,7 @@ def chart_title(title: str, sub: str = ""):
     st.markdown(f"<div class='ct'>{title}</div><div class='cs'>{sub}</div>", unsafe_allow_html=True)
 
 
-def kpi_row(items: list):
+def kpi_row(items: list, single: bool = False):
     """items: [(라벨, 값, 단위, 보조설명, hero 여부)]"""
     cells = []
     for lab, val, unit, sub, hero in items:
@@ -215,7 +214,8 @@ def kpi_row(items: list):
             f"<div class='kpi{' hero' if hero else ''}'><div class='lab'>{lab}</div>"
             f"<div class='val'>{val}{u}</div><div class='sub'>{sub}</div></div>"
         )
-    st.markdown(CSS + "<div class='kpi-row'>" + "".join(cells) + "</div>", unsafe_allow_html=True)
+    style_attr = " style='grid-template-columns:1fr;margin-bottom:12px'" if single else ""
+    st.markdown(CSS + f"<div class='kpi-row'{style_attr}>" + "".join(cells) + "</div>", unsafe_allow_html=True)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -268,16 +268,16 @@ def load_fact() -> pd.DataFrame:
 def load_master() -> pd.DataFrame:
     sql = f"""
     SELECT d.apartment_code, d.apartment_name, d.sigungu,
-           b.built_year, a.avg_area, a.units, i.households, i.address, i.lat, i.lon
+           b.built_year, a.avg_area, a.avg_py, a.units, i.households, i.address, i.lat, i.lon
     FROM `{DATASET}.pbi_dim_apartment` d
     LEFT JOIN (
         SELECT apartment_code, ANY_VALUE(built_year) AS built_year
         FROM `{DATASET}.pbi_ref_apt_built_year` GROUP BY 1
     ) b USING (apartment_code)
     LEFT JOIN (
-        SELECT apartment_code, AVG(area_m2) AS avg_area, COUNT(*) AS units
+        SELECT apartment_code, AVG(area_m2) AS avg_area, AVG(pyeong) AS avg_py, COUNT(*) AS units
         FROM `{DATASET}.pbi_ref_apt_unit_area`
-        WHERE area_m2 IS NOT NULL GROUP BY 1
+        WHERE area_m2 IS NOT NULL OR pyeong IS NOT NULL GROUP BY 1
     ) a USING (apartment_code)
     LEFT JOIN (
         SELECT apartment_code, ANY_VALUE(households) AS households,
@@ -289,10 +289,17 @@ def load_master() -> pd.DataFrame:
     m = m.drop_duplicates("apartment_code").reset_index(drop=True)
     m["built_year"] = pd.to_numeric(m["built_year"], errors="coerce")
     m["avg_area"] = pd.to_numeric(m["avg_area"], errors="coerce")
+    m["avg_py"] = pd.to_numeric(m["avg_py"], errors="coerce")
     m["lat"] = pd.to_numeric(m["lat"], errors="coerce")
     m["lon"] = pd.to_numeric(m["lon"], errors="coerce")
-    band = pd.cut(m["avg_area"], bins=AREA_BINS, labels=AREA_LABELS, right=True)
-    m["area_band"] = band.astype(object).where(m["avg_area"].notna(), AREA_NONE)
+    return m
+
+
+def add_area_band(m: pd.DataFrame) -> pd.DataFrame:
+    """면적대(공급평형 기준)는 캐시 밖에서 계산한다 (라벨을 바꿔도 캐시 때문에 옛 이름이 남지 않도록)."""
+    m = m.copy()
+    band = pd.cut(m["avg_py"], bins=AREA_BINS, labels=AREA_LABELS, right=False)
+    m["area_band"] = band.astype(object).where(m["avg_py"].notna(), AREA_NONE)
     return m
 
 
@@ -432,8 +439,64 @@ def to_long(wide: pd.DataFrame, value_cols: list, groups: list) -> pd.DataFrame:
 # ──────────────────────────────────────────────────────────────
 # 화면 공통 컴포넌트
 # ──────────────────────────────────────────────────────────────
+def render_matrix(ap, how, n_recent, unit_label):
+    """가로=구·군, 세로=면적대 매트릭스. 색이 진할수록 세대당 사용량이 많음. ★=그 면적대에서 가장 많이 쓰는 구·군."""
+    d = ap[(ap["area_band"] != AREA_NONE) & ap["sigungu"].notna()]
+    if d.empty:
+        return
+    d = d.assign(_k=d["area_band"].astype(str) + "||" + d["sigungu"].astype(str))
+    res = summarize(d, "_k", how, n_recent)
+    if res is None:
+        return
+    tbl = res[0]
+    avg_col = [c for c in tbl.columns if c.startswith("최근") and "개년 평균" in c][0]
+    mx = tbl[[avg_col, "단지수"]].dropna(subset=[avg_col]).reset_index()
+    mx.columns = ["k", "값", "단지수"]
+    mx["면적대"] = mx["k"].str.split("||", regex=False).str[0]
+    mx["구·군"] = mx["k"].str.split("||", regex=False).str[1]
+    if mx.empty:
+        return
+    chart_title("구·군 × 면적대 매트릭스", f"{unit_label} · 최근 {n_recent}개년 평균 · 진할수록 사용량 많음 · ★ = 해당 면적대 1위 구·군")
+    mode = st.radio("색상 비교 기준", ["면적대(가로줄) 안에서 비교", "전체 값 기준"], horizontal=True, key="mx_mode")
+    if mode.startswith("면적대"):
+        g = mx.groupby("면적대")["값"]
+        lo, hi = g.transform("min"), g.transform("max")
+        mx["t"] = ((mx["값"] - lo) / (hi - lo)).where(hi > lo, 0.5)
+    else:
+        lo, hi = mx["값"].min(), mx["값"].max()
+        mx["t"] = ((mx["값"] - lo) / (hi - lo)) if hi > lo else 0.5
+    rowmean = mx.groupby("면적대")["값"].transform("mean")
+    mx["행 평균 대비"] = (mx["값"] / rowmean - 1) * 100
+    mx["top"] = mx["값"] == mx.groupby("면적대")["값"].transform("max")
+    mx["표시"] = mx["값"].map(lambda v: f"{v:,.0f}") + mx["top"].map({True: " ★", False: ""})
+    mx["표본"] = np.where(mx["단지수"] < 3, 0.55, 1.0)
+    gu_order = list(mx.groupby("구·군")["값"].mean().sort_values(ascending=False).index)
+    row_order = [a for a in AREA_LABELS if a in set(mx["면적대"])]
+    base = alt.Chart(mx).encode(
+        x=alt.X("구·군:N", sort=gu_order, title=None, axis=alt.Axis(orient="top", labelAngle=0, ticks=False, labelFontSize=12)),
+        y=alt.Y("면적대:N", sort=row_order, title=None,
+                axis=alt.Axis(ticks=False, labelLimit=240, labelFontSize=12,
+                              labelExpr="split(replace(datum.label, ' (', '|('), '|')")),
+    )
+    rect = base.mark_rect(stroke="white", strokeWidth=2, cornerRadius=3).encode(
+        color=alt.Color("t:Q", scale=alt.Scale(domain=[0, 1], range=["#e9f0fa", "#24476e"]), legend=None),
+        opacity=alt.Opacity("표본:Q", scale=None),
+        tooltip=[alt.Tooltip("면적대:N"), alt.Tooltip("구·군:N"),
+                 alt.Tooltip("값:Q", title=unit_label, format=",.0f"),
+                 alt.Tooltip("단지수:Q", title="단지 수", format=",.0f"),
+                 alt.Tooltip("행 평균 대비:Q", title="면적대 평균 대비(%)", format="+.1f")],
+    )
+    text = base.mark_text(font=FONT, fontSize=13, fontWeight="bold").encode(
+        text="표시:N",
+        color=alt.condition(alt.datum.t > 0.55, alt.value("white"), alt.value(INK)),
+    )
+    h = max(180, 62 * len(row_order) + 40)
+    show_alt(style(alt.layer(rect, text).properties(height=h)))
+    st.caption("흐린 칸 = 단지 3개 미만(표본 적음). 칸 위에 마우스를 올리면 단지 수와 면적대 평균 대비 %가 보입니다.")
+
+
 def render_group_tab(ap, group_col, how, n_recent, unit_label, order=None, key="",
-                     sort_by_value=False, overall=None):
+                     sort_by_value=False, overall=None, extra=None):
     res = summarize(ap, group_col, how, n_recent, order)
     if res is None:
         st.warning("12개월이 모두 채워진 연도 데이터가 없습니다. 필터를 확인하세요.")
@@ -464,6 +527,9 @@ def render_group_tab(ap, group_col, how, n_recent, unit_label, order=None, key="
         else:
             st.info("표시할 그룹을 선택하세요.")
 
+    if extra is not None:
+        extra()
+
     st.markdown("**연도별 값 / 최근 평균 / 3개년 이동평균**")
     show_df(fmt_table(tbl))
 
@@ -485,7 +551,7 @@ st.title("🔥 공동주택 세대당 가스 사용량")
 
 try:
     fact_all = load_fact()
-    master = load_master()
+    master = add_area_band(load_master())
 except Exception as e:  # 인증/권한 오류를 화면에 표시
     st.error(f"BigQuery 로드 실패: {e}")
     st.stop()
@@ -531,12 +597,11 @@ with st.sidebar:
 
     area_opts = AREA_LABELS + [AREA_NONE]
     sel_areas = st.multiselect(
-        "면적대 (전용면적 기준)", area_opts,
-        help="공급면적이 아니라 ‘전용면적’(㎡) 기준입니다. 단지 내 세대별 전용면적의 평균으로 단지를 분류합니다. "
-             "비우면 전체. 평형은 해당 전용면적 구간 단지들의 공급평형 중앙값 기준 대략값이고, "
-             "괄호의 공급면적은 평형×3.3㎡ 입니다 (단지마다 차이 있음).",
+        "면적대 (공급평형 기준)", area_opts,
+        help="단지 내 세대별 ‘공급평형’의 평균으로 단지를 분류합니다 (공급면적 ≈ 평형×3.3㎡). "
+             "비우면 전체. 전용면적은 단지 정보 박스의 ‘전용면적별 세대수’에서 확인하세요.",
     )
-    st.caption("면적대는 전용면적(㎡) 기준 · 평형은 공급평형 기준(아파트 검색의 ‘평형별 세대 구성’)")
+    st.caption("면적대는 공급평형(공급면적≈평형×3.3㎡) 기준 · 전용면적은 단지 정보에 표시")
 
     hh_vals = pd.to_numeric(master["households"], errors="coerce").dropna()
     hh_cap = int(min(3000, max(500, (hh_vals.max() // 100) * 100))) if len(hh_vals) else 2000
@@ -593,6 +658,12 @@ if ov_cal:
         pct = (ov_tbl.loc["전체", latest] / ov_tbl.loc["전체", prev] - 1) * 100
         delta_txt = f"{'▲' if pct >= 0 else '▼'} {abs(pct):.1f}%"
         delta_sub = f"{prev}년 → {latest}년"
+    rec5 = ov_cal[-5:]
+    kpi_row([
+        (f"전체 세대당 사용량 · 최근 {len(rec5)}개년 평균 ({rec5[0]}~{rec5[-1]})",
+         f"{float(ov_tbl.loc['전체', rec5].mean()):,.0f}", unit_label,
+         f"{how} · 12개월이 채워진 연도 기준", True),
+    ], single=True)
     kpi_row([
         (f"전체 세대당 사용량 · 최근 {len(rec)}개년 평균", f"{overall_recent:,.0f}", unit_label,
          f"{rec[0]}~{rec[-1]} · {how}", True),
@@ -613,7 +684,7 @@ if ov_cal:
     base = master[master["apartment_code"].isin(lst_codes)].set_index("apartment_code")[
         ["apartment_name", "sigungu", "address", "built_year", "households", "avg_area", "area_band"]
     ].rename(columns={"apartment_name": "단지명", "sigungu": "구·군", "address": "주소", "built_year": "준공연도",
-                      "households": "세대수(정보)", "avg_area": "평균 전용면적(㎡)", "area_band": "면적대"})
+                      "households": "세대수(정보)", "avg_area": "평균 전용면적(㎡)", "area_band": "면적대(공급평형)"})
     hh_last = latest_ap.set_index("apartment_code")["hh"].rename(f"{latest}년 검침 세대수(평균)")
     listing = base.join(hh_last).join(out).reset_index().rename(columns={"apartment_code": "단지코드"})
     listing = listing.sort_values(["구·군", "단지명"]).reset_index(drop=True)
@@ -672,7 +743,7 @@ def load_units_safe() -> pd.DataFrame:
 
 
 def area_text(code, units: pd.DataFrame) -> str:
-    """전용면적별 세대수 문자열. 예) 전용 60㎡(24평) 540세대 · 전용 84㎡(33평) 828세대"""
+    """전용·공급면적별 세대수 문자열. 예) 전용 84㎡ · 공급 33평형(109㎡) 828세대"""
     u = units[units["apartment_code"] == code]
     if u.empty:
         return "면적 미등록"
@@ -680,7 +751,7 @@ def area_text(code, units: pd.DataFrame) -> str:
     parts = []
     for r in g.itertuples():
         a = f"전용 {r.area:.0f}㎡" if pd.notna(r.area) else "전용면적 미등록"
-        p = f"({int(r.pyeong)}평)" if pd.notna(r.pyeong) else ""
+        p = f" · 공급 {int(r.pyeong)}평형({r.pyeong * 3.3:.0f}㎡)" if pd.notna(r.pyeong) else ""
         parts.append(f"{a}{p} {int(r.hh):,}세대")
     return " · ".join(parts)
 
@@ -1198,7 +1269,7 @@ def render_map_tab():
         py_txt = " · ".join(f"{b} {n / _c.sum() * 100:.0f}%" for b, n in _c.items()) if len(_c) else "-"
         cells = [("단지코드", code), ("단지명", row["단지"]), ("구·군", row["구"]), ("준공연도", row["준공"]),
                  ("세대수", row["세대"]), ("평형대(공급·세대비중)", py_txt),
-                 ("면적대(전용 평균 기준)", row.get("area_band") or "-"),
+                 ("면적대(공급평형 평균 기준)", row.get("area_band") or "-"),
                  (f"최근 {len(recent)}개년 평균 ({unit_label})", f"{float(row['값']):,.0f}")]
         th = "".join(f"<th>{_html.escape(str(k))}</th>" for k, _ in cells)
         td = "".join(f"<td>{_html.escape(str(v))}</td>" for _, v in cells)
@@ -1219,7 +1290,7 @@ def render_map_tab():
 
 # 탭 대신 '보기 선택'을 쓴다: 선택한 화면만 그려서, 숨겨진 탭 안에서 지도가 빈 화면으로
 # 나오는 문제를 피하고 화면 전환도 빨라진다.
-VIEWS = ["구청별", "면적별", "준공연도별", "아파트 검색"]
+VIEWS = ["면적별", "구청별", "준공연도별", "아파트 검색"]
 try:
     view = st.segmented_control("보기", VIEWS, default=VIEWS[0], key="view", label_visibility="collapsed")
 except AttributeError:  # 구버전 Streamlit
@@ -1237,11 +1308,12 @@ if view == "구청별":
 # ── 면적별 ───────────────────────────────────────────────────
 if view == "면적별":
     st.caption(
-        "면적대는 ‘전용면적’(공급면적 아님) 기준으로, 단지 내 세대별 전용면적의 평균으로 단지를 분류한 값입니다 "
+        "면적대는 단지 내 세대별 ‘공급평형’의 평균으로 단지를 분류한 값입니다 (공급면적 ≈ 평형×3.3㎡). "
         "(사용량 테이블이 단지 단위라 세대별 면적과 직접 연결할 수 없음)."
     )
     render_group_tab(ap, "area_band", how, n_recent, unit_label,
-                     order=AREA_LABELS + [AREA_NONE], key="area", overall=overall_recent)
+                     order=AREA_LABELS + [AREA_NONE], key="area", overall=overall_recent,
+                     extra=lambda: render_matrix(ap, how, n_recent, unit_label))
 
 # ── 준공연도별 ───────────────────────────────────────────────
 if view == "준공연도별":
