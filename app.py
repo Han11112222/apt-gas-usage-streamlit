@@ -1186,8 +1186,13 @@ def render_map_tab():
         st.caption(f"{row['구']} · 준공 {row['준공']} · {row['값_txt']} (최근 {len(recent)}개년 평균)")
         import html as _html
         _units = load_units_safe()
+        _u = _units[_units["apartment_code"] == code]
+        _c = _u[_u["band"].isin(PY_BANDS)].groupby("band")["hh"].sum().reindex(PY_BANDS).dropna()
+        _c = _c[_c > 0]
+        py_txt = " · ".join(f"{b} {n / _c.sum() * 100:.0f}%" for b, n in _c.items()) if len(_c) else "-"
         cells = [("단지코드", code), ("단지명", row["단지"]), ("구·군", row["구"]), ("준공연도", row["준공"]),
-                 ("세대수", row["세대"]), ("면적대(전용)", row.get("area_band") or "-"),
+                 ("세대수", row["세대"]), ("평형대(공급·세대비중)", py_txt),
+                 ("면적대(전용 평균 기준)", row.get("area_band") or "-"),
                  (f"최근 {len(recent)}개년 평균 ({unit_label})", f"{float(row['값']):,.0f}")]
         th = "".join(f"<th>{_html.escape(str(k))}</th>" for k, _ in cells)
         td = "".join(f"<td>{_html.escape(str(v))}</td>" for _, v in cells)
