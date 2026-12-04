@@ -501,7 +501,7 @@ def render_matrix(ap, how, n_recent, unit_label):
     )
     rect = base.mark_rect(stroke="white", strokeWidth=2, cornerRadius=3).encode(
         color=alt.Color("t:Q", legend=None, scale=alt.Scale(
-            domain=[0, 0.25, 0.5, 0.75, 1], range=["#f7f1e8", "#f3d3a6", "#e9a066", "#c8553d", "#7a2430"])),
+            domain=[0, 0.25, 0.5, 0.75, 1], range=["#f4f8fc", "#cfe0f1", "#8fb8de", "#4a82bd", "#1b3f6e"])),
         opacity=alt.Opacity("표본:Q", scale=None),
         tooltip=[alt.Tooltip("면적대:N"), alt.Tooltip("구·군:N"),
                  alt.Tooltip("값:Q", title=unit_label, format=",.0f"),
@@ -510,10 +510,10 @@ def render_matrix(ap, how, n_recent, unit_label):
     )
     text = base.mark_text(font=FONT, fontSize=13, fontWeight="bold").encode(
         text="표시:N",
-        color=alt.condition(alt.datum.t > 0.62, alt.value("white"), alt.value("#3b2a24")),
+        color=alt.condition(alt.datum.t > 0.62, alt.value("white"), alt.value("#1f2d3d")),
     )
     best = base.transform_filter(alt.datum.top).mark_rect(
-        fill=None, stroke="#2b1b17", strokeWidth=2, cornerRadius=3)
+        fill=None, stroke="#0f2340", strokeWidth=2, cornerRadius=3)
     h = max(180, 62 * len(row_order) + 40)
     show_alt(style(alt.layer(rect, best, text).properties(height=h)))
     st.caption("흐린 칸 = 단지 3개 미만(표본 적음). 칸 위에 마우스를 올리면 단지 수와 면적대 평균 대비 %가 보입니다.")
