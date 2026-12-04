@@ -24,7 +24,8 @@ PROJECT = "dse-marketing"
 DATASET = f"{PROJECT}.sales"
 
 AREA_BINS = [0, 40, 60, 85, 102, 135, np.inf]  # (a, b] 구간 (DB의 면적대와 동일)
-AREA_LABELS = ["40㎡ 이하", "40~60㎡", "60~85㎡", "85~102㎡", "102~135㎡", "135㎡ 초과"]
+AREA_LABELS = ["10평형대 (전용 40㎡ 이하)", "20평형대 (전용 40~60㎡)", "30평형대 (전용 60~85㎡)",
+               "30평형대 후반 (전용 85~102㎡)", "40평형대 (전용 102~135㎡)", "50평형↑ (전용 135㎡ 초과)"]
 AREA_NONE = "면적 미등록"
 BUILT_NONE = "미상"
 TTM = "최근12개월"
@@ -93,7 +94,8 @@ def bar_chart(df: pd.DataFrame, unit_label: str, ref=None, height=320):
         h = max(height, n * 26 + 60)
     else:
         enc = dict(
-            x=alt.X("그룹:N", sort=order, title=None, axis=alt.Axis(grid=False, ticks=False, labelAngle=0, labelLimit=140)),
+            x=alt.X("그룹:N", sort=order, title=None, axis=alt.Axis(grid=False, ticks=False, labelAngle=0, labelLimit=200, labelFontSize=10,
+                         labelExpr="split(replace(datum.label, ')', ''), ' (')")),
             y=alt.Y("값:Q", title=unit_label, axis=alt.Axis(format=",.0f")),
             tooltip=tip,
         )
@@ -525,9 +527,8 @@ with st.sidebar:
     sel_areas = st.multiselect(
         "면적대 (전용면적 기준)", area_opts,
         help="공급면적이 아니라 ‘전용면적’(㎡) 기준입니다. 단지 내 세대별 전용면적의 평균으로 단지를 분류합니다. "
-             "비우면 전체. 공급평형으로 대략 환산하면 40㎡ 이하≈20평형 미만, 40~60㎡≈20평형대, "
-             "60~85㎡≈25~34평형, 85~102㎡≈34~40평형, 102~135㎡≈40평형대, 135㎡ 초과≈50평형 이상입니다 "
-             "(단지마다 차이가 있는 대략값).",
+             "비우면 전체. 괄호 앞의 평형은 해당 전용면적 구간 단지들의 공급평형 중앙값 기준 대략값입니다 "
+             "(예: 전용 84㎡ 안팎 ≈ 30평형대, 단지마다 차이 있음).",
     )
     st.caption("면적대는 전용면적(㎡) 기준 · 평형은 공급평형 기준(아파트 검색의 ‘평형별 세대 구성’)")
 
