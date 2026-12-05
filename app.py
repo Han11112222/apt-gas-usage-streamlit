@@ -738,12 +738,48 @@ if ov_cal:
         f"<div class='topyrs'>{yrs_html}</div></div>"
         f"<div style='font-size:12px;opacity:.6;margin:-4px 2px 10px'>오른쪽 = 연도별 평균값 ({unit_label}, 연한 파랑 칸은 위 평균에 포함된 연도, % = 전년 대비)</div>",
         unsafe_allow_html=True)
+    # 신규 입주 단지 평균: 최근 N개년 창(rec) 안에서, 입주연도+2년 1월 이후 연도의 사용량만 사용
+    r0 = ap[ap["period"].isin(rec)].copy()
+    r0["_by"] = pd.to_numeric(r0["built_year"], errors="coerce")
+    r0["_y"] = r0["period"].astype(int)
+    new_lo, new_hi = int(rec[0]) - 2, int(rec[-1]) - 2
+    elig = r0[r0["_by"].notna() & (r0["_by"] >= new_lo) & (r0["_by"] <= new_hi) & (r0["_y"] >= r0["_by"] + 2)]
+    if elig.empty:
+        new_val, new_sub = "-", f"{new_lo}~{new_hi}년 입주 단지 중 해당 데이터 없음"
+        new_tbl = None
+    else:
+        nv = float(recent_pooled(elig.assign(_g="신규"), "_g", W_AVG, rec)["신규"])
+        new_val = f"{nv:,.0f}"
+        n_apt = elig["apartment_code"].nunique()
+        gap = f" · 전체 평균 대비 {(nv / overall_recent - 1) * 100:+.1f}%" if overall_recent else ""
+        new_sub = f"{new_lo}~{new_hi}년 입주 · 입주+2년째부터 · {n_apt:,}개 단지{gap}"
+        elig = elig.assign(_g=elig["_by"].astype(int))
+        new_tbl = pd.DataFrame({
+            "사용량(" + unit_label + ")": recent_pooled(elig, "_g", W_AVG, rec),
+            "단지 수": elig.groupby("_g")["apartment_code"].nunique(),
+            "사용 연도": elig.groupby("_g")["_y"].agg(lambda v: f"{v.min()}~{v.max()}"),
+            "세대수(합)": elig.groupby(["_g", "apartment_code"])["hh"].mean().groupby("_g").sum(),
+        })
+        new_tbl.index = [f"{i}년 입주" for i in new_tbl.index]
     kpi_row([
+        (f"신규 입주 단지 평균 · 최근 {len(rec)}Y 입주", new_val, unit_label if new_val != "-" else "", new_sub, False),
         ("직전 연도 대비 증감", delta_txt, "", delta_sub, False),
         (f"분석 단지 ({latest}년 기준)", f"{latest_ap['apartment_code'].nunique():,}", "개",
          f"세대수 {latest_ap['hh'].sum():,.0f}", False),
         ("데이터 최종 월", last_month, "", f"‘{TTM}’은 이 달까지 12개월", False),
-    ], cols="1fr 1fr 1fr")
+    ], cols="1.4fr 1fr 1fr 1fr")
+    if new_tbl is not None:
+        with st.expander("신규 입주 단지 평균 — 계산 기준과 입주연도별 상세"):
+            st.markdown(
+                f"- **대상**: {new_lo}~{new_hi}년에 입주(준공)한 단지 (최근 {len(rec)}개년 = {rec[0]}~{rec[-1]}년 창 기준)\n"
+                f"- **사용 데이터**: 입주연도 + 2년째 1월부터. 예) 2023년 5월 입주 → 2025년 1~12월 사용량부터 사용 "
+                f"(입주 후 최소 1년을 건너뛰고 안정화된 사용량만 반영)\n"
+                f"- **계산**: 해당 단지·연도의 사용량 합 ÷ 세대수 합 (단지·연도가 늘어날수록 세대수가 큰 곳이 더 반영)\n"
+                f"- 입주연도는 준공연도 자료를 사용합니다. 왼쪽 세부 조건(구·군, 면적대 등)을 바꾸면 그 조건 안에서 다시 계산합니다.")
+            tb_ = new_tbl.copy()
+            tb_["전체 평균 대비(%)"] = (tb_.iloc[:, 0] / overall_recent - 1) * 100 if overall_recent else np.nan
+            show_df(tb_.style.format({tb_.columns[0]: "{:,.0f}", "단지 수": "{:,.0f}", "세대수(합)": "{:,.0f}",
+                                      "전체 평균 대비(%)": "{:+.1f}"}))
 
     # 분석 단지 전체 목록 (다운로드)
     lst_codes = latest_ap["apartment_code"].unique()
