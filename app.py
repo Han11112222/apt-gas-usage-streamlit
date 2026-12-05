@@ -197,6 +197,13 @@ h1 {padding-top: .4rem; line-height: 1.35 !important;}
 .kpi.hero .val {font-size: 48px; line-height: 1.15;}
 .kpi .unit {opacity: .7; font-size: 14px; font-weight: 400; margin-left: 6px;}
 .kpi .sub {opacity: .7; font-size: 12.5px; margin-top: 2px;}
+.kpi.top {display: flex; align-items: center; gap: 28px; flex-wrap: wrap;}
+.kpi.top .topyrs {display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; align-items: stretch;}
+.kpi.top .yr {min-width: 84px; text-align: center; padding: 8px 12px; border-left: 1px solid rgba(128,128,128,.25);}
+.kpi.top .yr.in {background: rgba(36,71,110,.10); border-radius: 8px; border-left-color: transparent;}
+.kpi.top .yl {opacity: .7; font-size: 12.5px;}
+.kpi.top .yv {font-size: 22px; font-weight: 600; line-height: 1.3;}
+.kpi.top .yd {opacity: .7; font-size: 12px;}
 @media (max-width: 900px) {.kpi-row {grid-template-columns: 1fr 1fr;}}
 </style>
 """
@@ -206,7 +213,7 @@ def chart_title(title: str, sub: str = ""):
     st.markdown(f"<div class='ct'>{title}</div><div class='cs'>{sub}</div>", unsafe_allow_html=True)
 
 
-def kpi_row(items: list, single: bool = False):
+def kpi_row(items: list, single: bool = False, cols: str = ""):
     """items: [(라벨, 값, 단위, 보조설명, hero 여부)]"""
     cells = []
     for lab, val, unit, sub, hero in items:
@@ -215,7 +222,8 @@ def kpi_row(items: list, single: bool = False):
             f"<div class='kpi{' hero' if hero else ''}'><div class='lab'>{lab}</div>"
             f"<div class='val'>{val}{u}</div><div class='sub'>{sub}</div></div>"
         )
-    style_attr = " style='grid-template-columns:1fr;margin-bottom:12px'" if single else ""
+    style_attr = " style='grid-template-columns:1fr;margin-bottom:12px'" if single else (
+        f" style='grid-template-columns:{cols}'" if cols else "")
     st.markdown(CSS + f"<div class='kpi-row'{style_attr}>" + "".join(cells) + "</div>", unsafe_allow_html=True)
 
 
@@ -704,20 +712,38 @@ if ov_cal:
         pct = (ov_tbl.loc["전체", latest] / ov_tbl.loc["전체", prev] - 1) * 100
         delta_txt = f"{'▲' if pct >= 0 else '▼'} {abs(pct):.1f}%"
         delta_sub = f"{prev}년 → {latest}년"
-    rec5 = ov_cal[-5:]
+    # 최상단 박스: 최근 N개년 평균(왼쪽) + 연도별 평균값(오른쪽)
+    yrs_html = ""
+    cols_show = ov_cal + ([TTM] if TTM in ov_tbl.columns else [])
+    for k, c in enumerate(cols_show):
+        v = ov_tbl.loc["전체", c]
+        if pd.isna(v):
+            continue
+        d = ""
+        if c in ov_cal and ov_cal.index(c) > 0:
+            pv_ = ov_tbl.loc["전체", ov_cal[ov_cal.index(c) - 1]]
+            if pd.notna(pv_) and pv_:
+                pc = (v / pv_ - 1) * 100
+                d = f"{'▲' if pc >= 0 else '▼'} {abs(pc):.1f}%"
+        lab = f"{c}년" if c in ov_cal else "최근 12개월"
+        yrs_html += (f"<div class='yr{' in' if c in rec else ''}'><div class='yl'>{lab}</div>"
+                     f"<div class='yv'>{v:,.0f}</div><div class='yd'>{d or '&nbsp;'}</div></div>")
+    how_note = (f"{len(rec)}개년 사용량 합 ÷ {len(rec)}개년 세대수 합" if how == W_AVG else "연도별 값의 평균")
+    st.markdown(
+        CSS + "<div class='kpi top' style='margin:6px 0 12px 0'><div>"
+        f"<div class='lab'>전체 세대당 사용량 · 최근 {len(rec)}개년 평균 ({rec[0]}~{rec[-1]})</div>"
+        f"<div class='val' style='font-size:48px;line-height:1.15'>{overall_recent:,.0f}"
+        f"<span class='unit'>{unit_label}</span></div>"
+        f"<div class='sub'>{how} · {how_note} · 12개월이 채워진 연도 기준</div></div>"
+        f"<div class='topyrs'>{yrs_html}</div></div>"
+        f"<div style='font-size:12px;opacity:.6;margin:-4px 2px 10px'>오른쪽 = 연도별 평균값 ({unit_label}, 연한 파랑 칸은 위 평균에 포함된 연도, % = 전년 대비)</div>",
+        unsafe_allow_html=True)
     kpi_row([
-        (f"전체 세대당 사용량 · 최근 {len(rec5)}개년 평균 ({rec5[0]}~{rec5[-1]})",
-         f"{float(recent_pooled(ap.assign(_all='전체'), '_all', how, rec5)['전체']):,.0f}", unit_label,
-         f"{how} · " + ("5개년 사용량 합 ÷ 5개년 세대수 합 · " if how == W_AVG else "연도별 값의 평균 · ") + "12개월이 채워진 연도 기준", True),
-    ], single=True)
-    kpi_row([
-        (f"전체 세대당 사용량 · 최근 {len(rec)}개년 평균", f"{overall_recent:,.0f}", unit_label,
-         f"{rec[0]}~{rec[-1]} · {how}" + (f" · {len(rec)}개년 사용량 합 ÷ 세대수 합" if how == W_AVG else ""), True),
         ("직전 연도 대비 증감", delta_txt, "", delta_sub, False),
         (f"분석 단지 ({latest}년 기준)", f"{latest_ap['apartment_code'].nunique():,}", "개",
          f"세대수 {latest_ap['hh'].sum():,.0f}", False),
         ("데이터 최종 월", last_month, "", f"‘{TTM}’은 이 달까지 12개월", False),
-    ])
+    ], cols="1fr 1fr 1fr")
 
     # 분석 단지 전체 목록 (다운로드)
     lst_codes = latest_ap["apartment_code"].unique()
