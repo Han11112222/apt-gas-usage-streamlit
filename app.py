@@ -210,7 +210,8 @@ h1 {padding-top: .4rem; line-height: 1.35 !important;}
 
 
 def chart_title(title: str, sub: str = ""):
-    st.markdown(f"<div class='ct'>{title}</div><div class='cs'>{sub}</div>", unsafe_allow_html=True)
+    t, sb = title.replace("~", "&#126;"), sub.replace("~", "&#126;")  # '~' 두 개가 취소선으로 해석되지 않도록
+    st.markdown(f"<div class='ct'>{t}</div><div class='cs'>{sb}</div>", unsafe_allow_html=True)
 
 
 def kpi_row(items: list, single: bool = False, cols: str = ""):
@@ -224,7 +225,8 @@ def kpi_row(items: list, single: bool = False, cols: str = ""):
         )
     style_attr = " style='grid-template-columns:1fr;margin-bottom:12px'" if single else (
         f" style='grid-template-columns:{cols}'" if cols else "")
-    st.markdown(CSS + f"<div class='kpi-row'{style_attr}>" + "".join(cells) + "</div>", unsafe_allow_html=True)
+    st.markdown(CSS + f"<div class='kpi-row'{style_attr}>" + "".join(cells).replace("~", "&#126;") + "</div>",
+                unsafe_allow_html=True)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -731,7 +733,7 @@ if ov_cal:
     how_note = (f"{len(rec)}개년 사용량 합 ÷ {len(rec)}개년 세대수 합" if how == W_AVG else "연도별 값의 평균")
     st.markdown(
         CSS + "<div class='kpi top' style='margin:6px 0 12px 0'><div>"
-        f"<div class='lab'>전체 세대당 사용량 · 최근 {len(rec)}개년 평균 ({rec[0]}~{rec[-1]})</div>"
+        f"<div class='lab'>전체 세대당 사용량 · 최근 {len(rec)}개년 평균 ({rec[0]}&#126;{rec[-1]})</div>"
         f"<div class='val' style='font-size:48px;line-height:1.15'>{overall_recent:,.0f}"
         f"<span class='unit'>{unit_label}</span></div>"
         f"<div class='sub'>{how} · {how_note} · 12개월이 채워진 연도 기준</div></div>"
@@ -771,8 +773,8 @@ if ov_cal:
     if new_tbl is not None:
         with st.expander("신규 입주 단지 평균 — 계산 기준과 입주연도별 상세"):
             st.markdown(
-                f"- **대상**: {new_lo}~{new_hi}년에 입주(준공)한 단지 (최근 {len(rec)}개년 = {rec[0]}~{rec[-1]}년 창 기준)\n"
-                f"- **사용 데이터**: 입주연도 + 2년째 1월부터. 예) 2023년 5월 입주 → 2025년 1~12월 사용량부터 사용 "
+                f"- **대상**: {new_lo}\\~{new_hi}년에 입주(준공)한 단지 (최근 {len(rec)}개년 = {rec[0]}\\~{rec[-1]}년 창 기준)\n"
+                f"- **사용 데이터**: 입주연도 + 2년째 1월부터. 예) 2023년 5월 입주 → 2025년 1\\~12월 사용량부터 사용 "
                 f"(입주 후 최소 1년을 건너뛰고 안정화된 사용량만 반영)\n"
                 f"- **계산**: 해당 단지·연도의 사용량 합 ÷ 세대수 합 (단지·연도가 늘어날수록 세대수가 큰 곳이 더 반영)\n"
                 f"- 입주연도는 준공연도 자료를 사용합니다. 왼쪽 세부 조건(구·군, 면적대 등)을 바꾸면 그 조건 안에서 다시 계산합니다.")
@@ -1139,7 +1141,7 @@ def render_apartments(codes, info_open=False, ns: str = ""):
     # 비교 기준(같은 구 / 같은 면적대 / 같은 준공 연대)
     if cal:
         recent = cal[-n_recent:]
-        st.markdown(f"**비교 기준 대비** · 최근 {len(recent)}개년 평균({recent[0]}~{recent[-1]}), {how}")
+        st.markdown(f"**비교 기준 대비** · 최근 {len(recent)}개년 평균({recent[0]}\\~{recent[-1]}), {how}")
         rows = []
         ap_c = ap_all.copy()
         ap_c["decade"] = make_built_group(ap_c["built_year"], "10년 단위(연대)")
@@ -1524,7 +1526,7 @@ def render_similar():
             st.pydeck_chart(deck, width="stretch", height=520)
         except TypeError:
             st.pydeck_chart(deck)
-        st.caption("붉은 점 = 기준 단지 · 파란 점 = 유사단지 (진할수록 유사도 높음: 준공연도·평형·세대수 차이의 평균으로 계산한 0~100점)")
+        st.caption("붉은 점 = 기준 단지 · 파란 점 = 유사단지 (진할수록 유사도 높음: 준공연도·평형·세대수 차이의 평균으로 계산한 0\\~100점)")
 
     tb = c[["단지", "구", "준공", "평형", "세대", "값", "유사도"]].copy()
     tb["기준 대비(%)"] = (tb["값"] / tg["값"] - 1) * 100
