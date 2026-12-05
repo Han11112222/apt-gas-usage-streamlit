@@ -661,6 +661,7 @@ unit_label = f"{unit}/세대/{'월' if per_month else '년'}"
 fact = fact_all[fact_all["product"].isin(sel_products)]
 ap_all = build_apt_period(fact, val_col, per_month)
 ap_all = ap_all.merge(master, on="apartment_code", how="inner")
+ap_base = ap_all  # 세부 조건(구·군/면적/연식/세대) 적용 전 전체 단지 — 유사단지 찾기에서 사용
 if min_hh > 0:
     ap_all = ap_all[pd.to_numeric(ap_all["households"], errors="coerce") >= min_hh]
 if by_lo is not None:
@@ -811,20 +812,20 @@ LINE_TEXT = {"20평형": "#a97a2f", "30평형": "#b35f2c", "40평형": "#92462a"
 BAND_COLORS = {"20평형": "#e6b66b", "30평형": "#d9824a", "40평형": "#b4533a", "50평형 이상": "#7f3b2a"}
 
 
-def pyeong_ctx():
+def pyeong_ctx(ns: str = ""):
     """평형별 참고값 계산에 필요한 자료 (단일 평형 단지 목록 + 비교 범위 선택)."""
     units = load_units_safe()
     c_ref, c_gu = st.columns(2)
     with c_ref:
-        ref = st.checkbox("이 단지의 평형별 추정 평균 보기", value=True, key="py_ref",
+        ref = st.checkbox("이 단지의 평형별 추정 평균 보기", value=True, key=f"py_ref{ns}",
                           help="이 단지 안의 평형별 사용량은 실측값이 없어, 한 평형으로만 구성된 다른 단지들의 평형별 상대 사용량으로 "
                                "추정합니다. 끄면 단지 전체 실측값만 보여줍니다.")
     with c_gu:
         try:
-            gu_on = st.toggle("같은 구·군 평균도 함께 보기", value=False, key="py_gu",
+            gu_on = st.toggle("같은 구·군 평균도 함께 보기", value=False, key=f"py_gu{ns}",
                               help="켜면 이 단지가 속한 구·군의 평균(전체·평형별)을 연한 회색 막대로 오른쪽에 추가합니다.")
         except AttributeError:
-            gu_on = st.checkbox("같은 구·군 평균도 함께 보기", value=False, key="py_gu")
+            gu_on = st.checkbox("같은 구·군 평균도 함께 보기", value=False, key=f"py_gu{ns}")
     comp = units[units["band"].isin(PY_BANDS)].groupby(["apartment_code", "band"])["hh"].sum().unstack(fill_value=0)
     if comp.empty or not ref:
         return {"units": units, "single": pd.DataFrame(columns=["band", "share", "sigungu"]), "scope": "", "ref": False, "gu": gu_on}
@@ -1027,7 +1028,7 @@ def render_pyeong_table(codes, disp, ctx):
 
 
 # ── 단지 상세 (검색 탭·지도 탭 공용) ─────────────────────────
-def render_apartments(codes, info_open=False):
+def render_apartments(codes, info_open=False, ns: str = ""):
     names = master.set_index("apartment_code")["apartment_name"]
     disp = {c: f"{names[c]} ({c})" for c in codes}
     slots = {disp[c]: SERIES[i] for i, c in enumerate(codes)}  # 선택 순서대로 고정 배정
@@ -1044,7 +1045,7 @@ def render_apartments(codes, info_open=False):
         if len(cal) >= 3:
             tbl[f"3개년 이동평균({cal[-1]})"] = pv[cal].T.rolling(3, min_periods=3).mean().T[cal[-1]]
 
-    ctx = pyeong_ctx()
+    ctx = pyeong_ctx(ns)
     chart_title("연도별 세대당 사용량", f"{unit_label}" + (" · 파랑=이 단지 전체(실측), 주황 계열=이 단지 평형별 추정" if ctx["ref"] else " · 파랑=이 단지 전체(실측)")
                 + f" · 점선=전체 평균(최근 {n_recent}개년)" + (" · 연한 회색 막대=같은 구·군 평균" if ctx.get("gu") else ""))
     if tbl.empty or not cal:
@@ -1319,9 +1320,149 @@ def render_map_tab():
             f"<div style='font-size:13px;margin:4px 10px 10px'><span style='opacity:.65'>전용면적별 세대수</span> "
             f"{_html.escape(area_text(code, _units))}</div>",
             unsafe_allow_html=True)
-        render_apartments([code])
+        render_apartments([code], ns="_map")
     else:
         st.info("지도에서 점을 클릭하거나 위에서 이름으로 찾으세요.")
+
+
+
+# ── 유사단지 찾기 ────────────────────────────────────────────
+def render_similar():
+    chart_title("유사단지 찾기", "검색한 단지와 준공연도·공급평형·세대수가 비슷한 단지를 지도에 표시합니다 "
+                                  "(세부 조건과 상관없이 선택한 용도·요금 기준 전체 단지에서 찾습니다)")
+    cal_all = calendar_cols(ap_base["period"].unique())
+    if not cal_all:
+        st.info("12개월이 채워진 연도 데이터가 없습니다.")
+        return
+    recent = cal_all[-n_recent:]
+    val = (ap_base[ap_base["period"].isin(recent)].groupby("apartment_code")["per_hh"].mean()
+           .rename("값").reset_index())
+    pool = master.merge(val, on="apartment_code", how="inner").copy()
+    pool["hh_n"] = pd.to_numeric(pool["households"], errors="coerce")
+    pool["by"] = pd.to_numeric(pool["built_year"], errors="coerce")
+    pool["py"] = pd.to_numeric(pool["avg_py"], errors="coerce")
+
+    kw = st.text_input("기준 단지 검색 (일부만 입력해도 됨)", placeholder="예: 범어, 센트럴, 푸르지오", key="sim_kw")
+    if not kw.strip():
+        st.info("아파트명을 입력하면 후보가 나옵니다. 하나를 고르면 비슷한 단지를 지도에 표시합니다.")
+        return
+    cand = pool[pool["apartment_name"].fillna("").str.contains(kw.strip(), case=False, regex=False)]
+    if cand.empty:
+        st.warning("검색 결과가 없습니다. (선택한 상품·기간 기준으로 12개월 데이터가 있는 단지만 대상)")
+        return
+    cand = cand.sort_values(["sigungu", "apartment_name"]).copy()
+
+    def _lab(r):
+        yr = f"{int(r.by)}년" if pd.notna(r.by) else "준공 미상"
+        hh = f"{int(r.hh_n):,}세대" if pd.notna(r.hh_n) else "세대수 미상"
+        return f"{r.apartment_name} · {r.sigungu} · {yr} · {hh} ({r.apartment_code})"
+
+    cand["label"] = cand.apply(_lab, axis=1)
+    pick = st.selectbox(f"기준 단지 선택 (검색 결과 {len(cand)}건)", cand["label"].tolist(), key="sim_pick")
+    tg = cand[cand["label"] == pick].iloc[0]
+
+    c1, c2, c3, c4 = st.columns(4)
+    yr_tol = c1.slider("준공연도 차이 (±년)", 0, 20, 5, key="sim_yr")
+    py_tol = c2.slider("평형 차이 (±평)", 1, 15, 3, key="sim_py",
+                       help="단지 내 세대별 공급평형의 평균 기준 (공급면적 ≈ 평형×3.3㎡)")
+    hh_r = c3.slider("세대수 범위 (기준의 몇 % 이상)", 20, 90, 50, step=10, key="sim_hh",
+                     help="예: 50% → 기준 단지 세대수의 0.5배 ~ 2배 사이") / 100
+    top_n = c4.slider("최대 표시 단지 수", 5, 100, 30, step=5, key="sim_n")
+    same_gu = st.toggle("같은 구·군 안에서만 찾기", value=False, key="sim_gu")
+
+    tg_by, tg_py, tg_hh = tg["by"], tg["py"], tg["hh_n"]
+    miss = [n for n, v in (("준공연도", tg_by), ("평형", tg_py), ("세대수", tg_hh)) if pd.isna(v)]
+    if miss:
+        st.warning("기준 단지에 " + "·".join(miss) + " 정보가 없어, 그 항목은 비교에서 제외합니다.")
+    c = pool[pool["apartment_code"] != tg["apartment_code"]].copy()
+    if same_gu:
+        c = c[c["sigungu"] == tg["sigungu"]]
+    d_parts = []
+    if pd.notna(tg_by):
+        c = c[(c["by"] - tg_by).abs() <= yr_tol]
+        d_parts.append((c["by"] - tg_by).abs() / max(yr_tol, 1))
+    if pd.notna(tg_py):
+        c = c[(c["py"] - tg_py).abs() <= py_tol]
+        d_parts.append((c["py"] - tg_py).abs() / py_tol)
+    if pd.notna(tg_hh) and tg_hh > 0:
+        c = c[(c["hh_n"] >= tg_hh * hh_r) & (c["hh_n"] <= tg_hh / hh_r)]
+        d_parts.append(np.log(c["hh_n"] / tg_hh).abs() / np.log(1 / hh_r))
+    if c.empty:
+        st.info("조건에 맞는 유사단지가 없습니다. 위 범위를 넓혀 보세요.")
+        return
+    dist = pd.concat([x.reindex(c.index) for x in d_parts], axis=1).mean(axis=1) if d_parts else pd.Series(0.0, index=c.index)
+    c["유사도"] = ((1 - dist.clip(0, 1)) * 100).round(0)
+    c = c.sort_values(["유사도", "hh_n"], ascending=[False, False]).head(top_n).copy()
+    c["단지"] = c["apartment_name"].fillna("-")
+    c["구"] = c["sigungu"].fillna("-")
+    c["준공"] = c["by"].map(lambda y: f"{int(y)}년" if pd.notna(y) else "미상")
+    c["평형"] = c["py"].map(lambda v: f"{v:.0f}평" if pd.notna(v) else "-")
+    c["세대"] = c["hh_n"].map(lambda v: f"{int(v):,}세대" if pd.notna(v) else "-")
+    c["값_txt"] = c["값"].map(lambda v: f"{v:,.0f} {unit_label}")
+    c["유사_txt"] = c["유사도"].map(lambda v: f"{v:.0f}점")
+
+    # 요약
+    w = c["hh_n"].fillna(c["hh_n"].median())
+    sim_w = float((c["값"] * w).sum() / w.sum())
+    sim_med = float(c["값"].median())
+    k1, k2, k3 = st.columns(3)
+    k1.metric(f"기준 단지 · 최근 {len(recent)}개년 평균", f"{tg['값']:,.0f} {unit_label}")
+    k2.metric(f"유사단지 {len(c)}개 · 세대수 가중평균", f"{sim_w:,.0f}", f"{(tg['값'] / sim_w - 1) * 100:+.1f}% (기준 단지가 유사단지 대비)", delta_color="off")
+    k3.metric("유사단지 중앙값", f"{sim_med:,.0f}", f"{(tg['값'] / sim_med - 1) * 100:+.1f}% (기준 단지가 유사단지 대비)", delta_color="off")
+
+    # 지도
+    layers = []
+    cc = c.dropna(subset=["lat", "lon"])
+    ramp = ["#a9cdf3", "#6fa8e6", "#3c82d4", "#1f5fb0", "#0f3f80"]
+    cc = cc.assign(color=pd.cut(cc["유사도"], [-1, 40, 55, 70, 85, 101], labels=False).fillna(0).astype(int).map(lambda b: hex_rgb(ramp[b])))
+    layers.append(pdk.Layer(
+        "ScatterplotLayer", id="sim_pts",
+        data=cc[["단지", "구", "준공", "평형", "세대", "값_txt", "유사_txt", "lat", "lon", "color"]],
+        get_position="[lon, lat]", get_fill_color="color", get_radius=80, radius_min_pixels=6,
+        radius_max_pixels=16, pickable=True, auto_highlight=True, highlight_color=[25, 25, 25, 90]))
+    pts = cc[["lat", "lon"]]
+    t_ok = pd.notna(tg["lat"]) and pd.notna(tg["lon"])
+    if t_ok:
+        one = pd.DataFrame([{"lat": float(tg["lat"]), "lon": float(tg["lon"]), "t": str(tg["apartment_name"])}])
+        red = [220, 38, 38]
+        layers.append(pdk.Layer("ScatterplotLayer", id="sim_halo", data=one, get_position="[lon, lat]",
+                                get_fill_color=red + [70], stroked=False, get_radius=140,
+                                radius_min_pixels=20, radius_max_pixels=38, pickable=False))
+        layers.append(pdk.Layer("ScatterplotLayer", id="sim_target", data=one, get_position="[lon, lat]",
+                                get_fill_color=red + [255], get_line_color=[255, 255, 255, 255], stroked=True,
+                                line_width_min_pixels=2, get_radius=100, radius_min_pixels=10,
+                                radius_max_pixels=20, pickable=False))
+        layers.append(pdk.Layer("TextLayer", id="sim_name", data=one, get_position="[lon, lat]", get_text="t",
+                                get_size=15, get_color=[185, 28, 28, 255], get_pixel_offset=[0, -28],
+                                font_family="'Malgun Gothic','Noto Sans KR',sans-serif", font_weight=700,
+                                outline_width=4, outline_color=[255, 255, 255, 240], billboard=True))
+        pts = pd.concat([pts, one[["lat", "lon"]]])
+    if pts.empty:
+        st.info("좌표가 있는 유사단지가 없어 지도는 표시하지 못합니다. 아래 표를 확인하세요.")
+    else:
+        span = max(float(pts["lat"].max() - pts["lat"].min()), float(pts["lon"].max() - pts["lon"].min()), 0.01)
+        zoom = float(np.clip(np.log2(360 / (span * 1.5)) - 0.3, 9, 13.5))
+        deck = pdk.Deck(
+            layers=layers,
+            initial_view_state=pdk.ViewState(latitude=float(pts["lat"].mean()), longitude=float(pts["lon"].mean()),
+                                             zoom=zoom, pitch=0),
+            tooltip={"html": "<b>{단지}</b><br>{구} · 준공 {준공} · {평형} · {세대}<br>세대당 {값_txt}<br>유사도 {유사_txt}",
+                     "style": {"backgroundColor": "#191919", "color": "#ffffff", "fontSize": "13px",
+                               "padding": "8px 10px", "borderRadius": "6px"}},
+            map_style=MAP_STYLE)
+        try:
+            st.pydeck_chart(deck, width="stretch", height=520)
+        except TypeError:
+            st.pydeck_chart(deck)
+        st.caption("붉은 점 = 기준 단지 · 파란 점 = 유사단지 (진할수록 유사도 높음: 준공연도·평형·세대수 차이의 평균으로 계산한 0~100점)")
+
+    tb = c[["단지", "구", "준공", "평형", "세대", "값", "유사도"]].copy()
+    tb["기준 대비(%)"] = (tb["값"] / tg["값"] - 1) * 100
+    tb = tb.rename(columns={"값": f"최근 {len(recent)}개년 평균 ({unit_label})"})
+    show_df(tb.style.format({f"최근 {len(recent)}개년 평균 ({unit_label})": "{:,.0f}", "유사도": "{:.0f}", "기준 대비(%)": "{:+.1f}"})
+            if hasattr(tb, "style") else tb, hide_index=True)
+    st.download_button("⬇ 유사단지 목록 (CSV)", tb.to_csv(index=False).encode("utf-8-sig"),
+                       file_name=f"유사단지_{tg['apartment_name']}.csv", mime="text/csv", key="sim_dl")
 
 
 # 탭 대신 '보기 선택'을 쓴다: 선택한 화면만 그려서, 숨겨진 탭 안에서 지도가 빈 화면으로
@@ -1338,8 +1479,6 @@ st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
 if view == "구청별":
     render_group_tab(ap, "sigungu", how, n_recent, unit_label, key="gu",
                      sort_by_value=True, overall=overall_recent)
-    st.divider()
-    render_map_tab()
 
 # ── 면적별 ───────────────────────────────────────────────────
 if view == "면적별":
@@ -1393,3 +1532,9 @@ if view == "아파트 검색":
         codes = cand[cand["label"].isin(picked)]["apartment_code"].tolist()
         if codes:
             render_apartments(codes)
+
+# ── 모든 화면 공통 하단: 지도 → 유사단지 찾기 ────────────────
+st.divider()
+render_map_tab()
+st.divider()
+render_similar()
