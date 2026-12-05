@@ -359,6 +359,15 @@ def group_period_table(ap: pd.DataFrame, group_col: str, how: str) -> pd.DataFra
     return s.unstack("period")
 
 
+def recent_pooled(ap_df: pd.DataFrame, group_col: str, how: str, recent: list) -> pd.Series:
+    """최근 N개년 평균. 세대수 가중평균이면 연도별 평균을 다시 평균하지 않고
+    (N개년 사용량 합) ÷ (N개년 세대수 합)으로 계산한다. 그 외(단순평균·중앙값)는 연도별 값의 평균."""
+    if how == W_AVG:
+        g = ap_df[ap_df["period"].isin(recent)].groupby(group_col).agg(u=("usage", "sum"), h=("hh", "sum"))
+        return g["u"] / g["h"]
+    return group_period_table(ap_df, group_col, how)[recent].mean(axis=1)
+
+
 def calendar_cols(cols) -> list:
     return sorted(c for c in cols if str(c).isdigit())
 
@@ -418,7 +427,7 @@ def summarize(ap: pd.DataFrame, group_col: str, how: str, n_recent: int, order=N
         .agg(단지수=("apartment_code", "nunique"), 세대수=("hh", "sum"))
     )
     out = tbl[cal + ([TTM] if TTM in tbl.columns else [])].copy()
-    out[f"최근{len(recent)}개년 평균({recent[0]}~{recent[-1]})"] = tbl[recent].mean(axis=1)
+    out[f"최근{len(recent)}개년 평균({recent[0]}~{recent[-1]})"] = recent_pooled(ap, group_col, how, recent).reindex(tbl.index)
     out[f"3개년 이동평균({cal[-1]})"] = roll[cal[-1]] if len(cal) >= 3 else np.nan
     out = out.join(meta)
     out = out.reindex(sort_labels(out.index, order))
@@ -686,7 +695,7 @@ ov_cal = calendar_cols(ov_tbl.columns)
 overall_recent = None
 if ov_cal:
     rec = ov_cal[-n_recent:]
-    overall_recent = float(ov_tbl.loc["전체", rec].mean())
+    overall_recent = float(recent_pooled(ap.assign(_all="전체"), "_all", how, rec)["전체"])
     latest = ov_cal[-1]
     latest_ap = ap[ap["period"] == latest]
     delta_txt, delta_sub = "-", "비교할 전년 데이터 없음"
@@ -698,12 +707,12 @@ if ov_cal:
     rec5 = ov_cal[-5:]
     kpi_row([
         (f"전체 세대당 사용량 · 최근 {len(rec5)}개년 평균 ({rec5[0]}~{rec5[-1]})",
-         f"{float(ov_tbl.loc['전체', rec5].mean()):,.0f}", unit_label,
-         f"{how} · 12개월이 채워진 연도 기준", True),
+         f"{float(recent_pooled(ap.assign(_all='전체'), '_all', how, rec5)['전체']):,.0f}", unit_label,
+         f"{how} · " + ("5개년 사용량 합 ÷ 5개년 세대수 합 · " if how == W_AVG else "연도별 값의 평균 · ") + "12개월이 채워진 연도 기준", True),
     ], single=True)
     kpi_row([
         (f"전체 세대당 사용량 · 최근 {len(rec)}개년 평균", f"{overall_recent:,.0f}", unit_label,
-         f"{rec[0]}~{rec[-1]} · {how}", True),
+         f"{rec[0]}~{rec[-1]} · {how}" + (f" · {len(rec)}개년 사용량 합 ÷ 세대수 합" if how == W_AVG else ""), True),
         ("직전 연도 대비 증감", delta_txt, "", delta_sub, False),
         (f"분석 단지 ({latest}년 기준)", f"{latest_ap['apartment_code'].nunique():,}", "개",
          f"세대수 {latest_ap['hh'].sum():,.0f}", False),
@@ -717,7 +726,8 @@ if ov_cal:
     cal_cols = [c for c in ov_cal if c in pv_all.columns]
     out = pv_all[cal_cols + ([TTM] if TTM in pv_all.columns else [])].copy()
     out.columns = [f"{c}년 {unit_label}" if c in cal_cols else f"{TTM} {unit_label}" for c in out.columns]
-    out[f"최근{len(rec)}개년 평균({rec[0]}~{rec[-1]})"] = pv_all[rec].mean(axis=1)
+    out[f"최근{len(rec)}개년 평균({rec[0]}~{rec[-1]})"] = recent_pooled(
+        ap[ap["apartment_code"].isin(lst_codes)], "apartment_code", W_AVG, rec).reindex(pv_all.index)
     base = master[master["apartment_code"].isin(lst_codes)].set_index("apartment_code")[
         ["apartment_name", "sigungu", "address", "built_year", "households", "avg_area", "area_band"]
     ].rename(columns={"apartment_name": "단지명", "sigungu": "구·군", "address": "주소", "built_year": "준공연도",
@@ -1041,7 +1051,7 @@ def render_apartments(codes, info_open=False, ns: str = ""):
     tbl = pv[cal + ([TTM] if TTM in pv.columns else [])].copy()
     if cal:
         recent = cal[-n_recent:]
-        tbl[f"최근{len(recent)}개년 평균({recent[0]}~{recent[-1]})"] = pv[recent].mean(axis=1)
+        tbl[f"최근{len(recent)}개년 평균({recent[0]}~{recent[-1]})"] = recent_pooled(sel, "단지", W_AVG, recent).reindex(pv.index)
         if len(cal) >= 3:
             tbl[f"3개년 이동평균({cal[-1]})"] = pv[cal].T.rolling(3, min_periods=3).mean().T[cal[-1]]
 
@@ -1080,7 +1090,7 @@ def render_apartments(codes, info_open=False, ns: str = ""):
         for code in codes:
             r = mi.loc[code]
             dec = make_built_group(pd.Series([r["built_year"]]), "10년 단위(연대)").iloc[0]
-            own = pv.loc[disp[code], recent].mean() if disp[code] in pv.index else np.nan
+            own = recent_pooled(sel, "단지", W_AVG, recent).get(disp[code], np.nan)
 
             def ref(key, grp):
                 t = tabs_by[key]
@@ -1174,8 +1184,7 @@ def render_map_tab():
         st.warning("12개월이 모두 채워진 연도 데이터가 없습니다.")
         return
     recent = cal_all[-n_recent:]
-    val = (ap[ap["period"].isin(recent)].groupby("apartment_code")["per_hh"].mean()
-           .rename("값").reset_index())
+    val = recent_pooled(ap, "apartment_code", W_AVG, recent).rename("값").reset_index()
     m = master.merge(val, on="apartment_code", how="inner").dropna(subset=["lat", "lon"]).copy()
     if m.empty:
         st.info("지도에 표시할 단지가 없습니다. 상품·구·군 선택을 확인하세요.")
@@ -1335,8 +1344,7 @@ def render_similar():
         st.info("12개월이 채워진 연도 데이터가 없습니다.")
         return
     recent = cal_all[-n_recent:]
-    val = (ap_base[ap_base["period"].isin(recent)].groupby("apartment_code")["per_hh"].mean()
-           .rename("값").reset_index())
+    val = recent_pooled(ap_base, "apartment_code", W_AVG, recent).rename("값").reset_index()
     pool = master.merge(val, on="apartment_code", how="inner").copy()
     pool["hh_n"] = pd.to_numeric(pool["households"], errors="coerce")
     pool["by"] = pd.to_numeric(pool["built_year"], errors="coerce")
