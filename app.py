@@ -1227,6 +1227,30 @@ def render_apartments(codes, info_open=False, ns: str = ""):
     mm["값"] = mm["u"] / mm["c"]
     mm["단지"] = mm["apartment_code"].map(disp)
     mm = mm.rename(columns={"sales_ym": "월"})[["월", "단지", "값"]]
+
+    # 평형 선택(전체 / 20평형 / 30평형 …): 선택한 평형의 월별 추정 사용량을 함께 표시
+    band_pick = "전체"
+    stash_m = _DL.get(codes[0]) if len(codes) == 1 else None
+    if stash_m is not None:
+        ydf = stash_m[0]
+        bands_m = [k[:-3] for k in ydf["구분"].unique() if str(k).endswith(" 추정")]
+        if bands_m:
+            band_pick = st.segmented_control("평형 선택", ["전체"] + bands_m, default="전체",
+                                             key=f"mon_band_{ns}{codes[0]}", label_visibility="collapsed") or "전체"
+    if band_pick != "전체":
+        yo = ydf[ydf["구분"] == "이 단지 전체"].set_index("연도")["값"]
+        ye = ydf[ydf["구분"] == f"{band_pick} 추정"].set_index("연도")["값"]
+        ratio = {int(k[:-1]): ye[k] / yo[k] for k in ye.index if k in yo.index and yo[k]}
+        if ratio:
+            last_r = ratio[max(ratio)]
+            mb = mm.copy()
+            mb["값"] = mb["값"] * mb["월"].dt.year.map(lambda y: ratio.get(int(y), last_r))
+            nm = f"{disp[codes[0]]} · {band_pick} 추정"
+            mb["단지"] = nm
+            mm = pd.concat([mm, mb], ignore_index=True)
+            slots = {**slots, nm: BAND_COLORS.get(band_pick, "#d9824a")}
+            st.caption(f"{band_pick} 월별 값은 **추정치**입니다. 연도별 ‘{band_pick} 추정 ÷ 이 단지 전체’ 비율을 월별 실측에 곱했고 "
+                       "(계절 패턴은 단지 전체와 같다고 가정), 해당 연도 자료가 없는 달은 가장 최근 연도의 비율을 사용합니다.")
     show_alt(monthly_chart(mm, f"{unit}/세대/월", slots))
 
     render_pyeong_table(codes, disp, ctx)
