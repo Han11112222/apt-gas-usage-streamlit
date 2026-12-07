@@ -940,6 +940,9 @@ def est_split(total, comp_c, bench):
     return {b: float(total * bench[b] / denom) for b in comp_c.index}
 
 
+_DL: dict = {}  # 다운로드용: 단지코드 → (차트 데이터, 기준선, 최근 N개년)
+
+
 def year_pyeong_chart(code, ctx, cal):
     """연도별: 이 단지 전체(파랑) + 오른쪽에 이 단지의 평형별 추정 평균(주황 계열) + 전체 단지 평균 점선."""
     comp_c, total_hh = _apt_bands(code, ctx)
@@ -1026,6 +1029,7 @@ def year_pyeong_chart(code, ctx, cal):
             ylab.append(float(v) if not ylab else min(float(v), ylab[-1] - thr))
         ldf["ylab"] = ylab   # 라벨끼리 겹치지 않게 아래로 밀어 배치
 
+    _DL[code] = (df.copy(), ldf.copy() if len(ldf) else pd.DataFrame(columns=["구분", "값"]), list(recent))
     ysc = alt.Scale(domain=[0, ytop], nice=False)
     base = alt.Chart(df)
     bars = base.mark_bar(size=28 if len(kinds) <= 4 else 20, cornerRadiusTopLeft=6, cornerRadiusTopRight=6).encode(
@@ -1102,6 +1106,47 @@ def render_pyeong_table(codes, disp, ctx):
 
 
 # ── 단지 상세 (검색 탭·지도 탭 공용) ─────────────────────────
+def build_yearly_download(code, name, own_rows):
+    """연도별 평균 사용량 표(가로형)와 원자료(세로형)를 만든다. 그래프에 쓴 값과 같은 숫자."""
+    stash = _DL.get(code)
+    rows = []
+    for _, r in own_rows[own_rows["period"].astype(str).str.isdigit()].sort_values("period").iterrows():
+        y = f"{r['period']}년"
+        rows += [
+            {"연도": y, "구분": f"이 단지 세대당 사용량 (실측)", "값": float(r["per_hh"]), "단위": f"{unit_label}", "설명": "사용량 ÷ 월평균 계량기 수"},
+            {"연도": y, "구분": "이 단지 사용량 합계", "값": float(r["usage"]), "단위": unit_label.split("/")[0], "설명": "12개월이 모두 있는 연도만"},
+            {"연도": y, "구분": "이 단지 세대수 (월평균 계량기 수)", "값": float(r["hh"]), "단위": "세대", "설명": ""},
+        ]
+    if stash is not None:
+        df, ldf, recent = stash
+        for _, r in df.iterrows():
+            if r["구분"] == "이 단지 전체":
+                continue  # 위에서 실측으로 이미 포함
+            rows.append({"연도": r["연도"], "구분": r["구분"], "값": float(r["값"]), "단위": unit_label, "설명": r["설명"]})
+        for _, r in ldf.iterrows():
+            rows.append({"연도": f"최근 {len(recent)}개년 평균 기준선 ({recent[0]}-{recent[-1]})", "구분": r["구분"],
+                         "값": float(r["값"]), "단위": unit_label, "설명": "그래프의 가로 점선"})
+    if not rows:
+        return None, None
+    long_ = pd.DataFrame(rows)
+    long_.insert(0, "단지명", name)
+    long_.insert(0, "단지코드", code)
+    yr = long_[long_["연도"].str.endswith("년") & ~long_["연도"].str.startswith("최근")]
+    wide = yr.pivot_table(index=["구분", "단위"], columns="연도", values="값", aggfunc="first", sort=False).reset_index()
+    wide.columns.name = None
+    ref = long_[long_["연도"].str.startswith("최근")][["구분", "값"]]
+    if len(ref) and stash is not None:
+        rcol = f"최근 {len(stash[2])}개년 평균 기준선"
+        mp = ref.set_index("구분")["값"].to_dict()
+        wide[rcol] = wide["구분"].map(lambda k: mp.get(k))
+        extra = pd.DataFrame([{"구분": k, "단위": unit_label, rcol: v} for k, v in mp.items() if k not in set(wide["구분"])])
+        wide = pd.concat([wide, extra], ignore_index=True)
+    order = {"이 단지 세대당 사용량 (실측)": 0}
+    wide["_o"] = wide["구분"].map(lambda k: order.get(k, 1 if "추정" in k else (3 if ("사용량 합계" in k or "세대수" in k) else 2)))
+    wide = wide.sort_values("_o", kind="stable").drop(columns="_o").reset_index(drop=True)
+    return wide, long_
+
+
 def render_apartments(codes, info_open=False, ns: str = ""):
     names = master.set_index("apartment_code")["apartment_name"]
     disp = {c: f"{names[c]} ({c})" for c in codes}
@@ -1197,6 +1242,21 @@ def render_apartments(codes, info_open=False, ns: str = ""):
     with st.expander("단지 기본 정보", expanded=info_open):
         show_df(info.style.format({"세대수(정보)": "{:,.0f}", "세대수(면적등록)": "{:,.0f}", "준공연도": "{:.0f}"}, na_rep="-"),
                 hide_index=True)
+
+    # ── 연도별 평균 사용량 데이터 다운로드 (가장 하단) ──
+    st.markdown("#### ⬇ 연도별 평균 사용량 데이터 다운로드")
+    for code in codes:
+        wide, long_ = build_yearly_download(code, names[code], sel[sel["apartment_code"] == code])
+        if wide is None:
+            continue
+        st.caption(f"**{disp[code]}** · 위 그래프의 막대(이 단지 전체·평형별 추정·구·군 평균)와 점선(전체 평균) 값, 사용량·세대수 원자료 포함")
+        show_df(wide.style.format({c: "{:,.1f}" for c in wide.columns if c not in ("구분", "설명", "단위")}, na_rep="-"),
+                hide_index=True)
+        d1, d2 = st.columns(2)
+        d1.download_button("⬇ 연도별 표 (가로형 CSV)", wide.to_csv(index=False).encode("utf-8-sig"),
+                           file_name=f"연도별사용량_{names[code]}_가로형.csv", mime="text/csv", key=f"dl_w_{ns}{code}")
+        d2.download_button("⬇ 원자료 (세로형 CSV)", long_.to_csv(index=False).encode("utf-8-sig"),
+                           file_name=f"연도별사용량_{names[code]}_세로형.csv", mime="text/csv", key=f"dl_l_{ns}{code}")
 
 
 # ── 지도 ─────────────────────────────────────────────────────
